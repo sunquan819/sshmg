@@ -47,7 +47,7 @@ function toggleTheme(){var d=document.documentElement;if(d.classList.contains('d
     <script>tailwind.config = { darkMode: 'class' }</script>
     <script defer src="/static/js/alpine.min.js"></script>
 </head>
-<body class="bg-gray-100 dark:bg-gray-900 min-h-screen text-gray-900 dark:text-white text-sm" x-data="terminalLogApp()" x-init="init()">
+<body class="bg-gray-100 dark:bg-gray-900 min-h-screen text-gray-900 dark:text-white text-sm" x-data="terminalLogApp()">
     <div class="min-h-screen flex flex-col">
         <header class=" bg-white dark:bg-gray-800  px-4 py-3 flex justify-between items-center border-b border-gray-200 dark:border-gray-700">
             <div class="flex items-center space-x-4">
@@ -212,9 +212,6 @@ function terminalLogApp() {
         expandAll: false,
 
         init() {
-            var _t = localStorage.getItem('access_token');
-            if (!_t) { window.location.href = '/login'; return; }
-            try { var _p = JSON.parse(atob(_t.split('.')[1])); if (_p.exp * 1000 < Date.now()) { localStorage.removeItem('access_token'); window.location.href = '/login'; return; } } catch(e) {}
             const params = new URLSearchParams(window.location.search);
             this.token = params.get('token') || localStorage.getItem('access_token');
             if (!this.token) { window.location.href = '/login'; return; }

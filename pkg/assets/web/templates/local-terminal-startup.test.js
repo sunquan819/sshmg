@@ -117,6 +117,7 @@ localStorage.removeItem('terminal-sessions');
     await page.evaluate(() => {
       window.__sentData = [];
       window.dispatchEvent(new MessageEvent('message', {
+        source: window.parent,
         data: { type: 'open-server-terminal', serverId: 7, title: 'prod-a again' },
       }));
     });
@@ -160,6 +161,7 @@ localStorage.removeItem('terminal-sessions');
         return Promise.resolve({ json: function() { return Promise.resolve({ sessions: [] }); } });
       };
       window.dispatchEvent(new MessageEvent('message', {
+        source: window.parent,
         data: { type: 'open-server-terminal', serverId: 8, title: 'mysql' },
       }));
     });

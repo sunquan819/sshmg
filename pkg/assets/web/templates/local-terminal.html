@@ -102,6 +102,7 @@ html{font-size:12px}*{margin:0;padding:0;box-sizing:border-box}body{overflow:hid
     </script>
 </head>
 <body class="bg-gray-900 flex flex-col h-screen">
+<a id="terminal-home" href="/" hidden class="px-3 py-1 text-sm text-blue-300">← 返回首页</a>
 <div id="tab-bar"></div>
 <div id="terminal-main">
     <aside id="server-sidebar" class="collapsed">
@@ -214,11 +215,13 @@ html{font-size:12px}*{margin:0;padding:0;box-sizing:border-box}body{overflow:hid
     <div class="sep"></div>
     <button id="search-close" title="关闭">✕</button>
 </div>
+<script src="/static/js/file-download.js"></script>
 <script src="/static/js/xterm.min.js"></script>
 <script src="/static/js/xterm-addon-fit.min.js"></script>
 <script src="/static/js/xterm-addon-search.min.js"></script>
 <script>
 (function() {
+    document.getElementById('terminal-home').hidden = window.parent !== window;
     var tabs = [], activeIdx = -1, focusedPaneId = null, terminalTabCounter = 0;
     var MAX_PANES_PER_TAB = 4;
     var tabBar = document.getElementById('tab-bar');
@@ -229,13 +232,9 @@ html{font-size:12px}*{margin:0;padding:0;box-sizing:border-box}body{overflow:hid
     var startupTitle = urlParams.get('startupTitle') || '';
     var disableSessionPersistence = !!startupServerId;
     var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    var host = location.host;
-    var _wsBase, _wsPath;
-    (function() {
-        var desktop = {{.Desktop}}, desktopPort = {{.DesktopPort}};
-        if (desktop && desktopPort) { _wsBase = proto + '//127.0.0.1:' + desktopPort; _wsPath = '/ws/local-terminal/'; }
-        else { _wsBase = proto + '//' + host; _wsPath = '/api/ws/local-terminal/'; }
-    })();
+    function localTerminalSocketUrl(sessionId) {
+        return proto + '//' + location.host + '/api/ws/local-terminal/' + encodeURIComponent(sessionId) + '?token=' + encodeURIComponent(token);
+    }
 
     // ===== Helpers =====
     function clientLog(event, message, detail) {
@@ -269,11 +268,11 @@ html{font-size:12px}*{margin:0;padding:0;box-sizing:border-box}body{overflow:hid
     });
     window.addEventListener('beforeunload', function() {
         saveAllLocalSessionHistories(true);
-        clientLog('beforeunload', location.href, {activeIdx: activeIdx, focusedPaneId: focusedPaneId});
+        clientLog('beforeunload', location.pathname, {activeIdx: activeIdx, focusedPaneId: focusedPaneId});
     });
     window.addEventListener('pagehide', function() {
         saveAllLocalSessionHistories(true);
-        clientLog('pagehide', location.href, {activeIdx: activeIdx, focusedPaneId: focusedPaneId});
+        clientLog('pagehide', location.pathname, {activeIdx: activeIdx, focusedPaneId: focusedPaneId});
     });
     document.addEventListener('click', function(e) {
         var target = e.target && e.target.closest ? e.target.closest('#status-bar button,.popup-menu .menu-item,.pane-server-btn,.pane-file-btn,.pane-close,#tab-bar .tab,#tab-bar .add-tab') : null;
@@ -1190,7 +1189,9 @@ html{font-size:12px}*{margin:0;padding:0;box-sizing:border-box}body{overflow:hid
     var remoteFileUploadInput=document.getElementById('remote-file-upload-input');
     var remoteFileDownloadBtn=document.getElementById('remote-file-download');
     var remoteFilePane=null, remoteFileServer=null, remoteFileCurrentPath='/', remoteSelectedFile=null;
+    var remoteFileRequestId = 0;
     function closeRemoteFilePanel() {
+        remoteFileRequestId++;
         remoteFilePanel.classList.remove('open');
         remoteFilePane = null;
         remoteFileServer = null;
@@ -1208,7 +1209,7 @@ html{font-size:12px}*{margin:0;padding:0;box-sizing:border-box}body{overflow:hid
         return '/' + stack.join('/');
     }
     function joinRemotePath(base, name) {
-        name=String(name||'').split(' -> ')[0];
+        name=String(name||'');
         return normalizeRemotePath((base==='/'?'/':base+'/') + name);
     }
     function getRemoteFileIcon(file) {
@@ -1233,6 +1234,7 @@ html{font-size:12px}*{margin:0;padding:0;box-sizing:border-box}body{overflow:hid
     }
     function loadRemoteFiles(path) {
         if (!remoteFileServer) return;
+        var requestId = ++remoteFileRequestId;
         remoteFileCurrentPath = normalizeRemotePath(path || '/');
         if (remoteFilePane) remoteFilePane.remoteFilePath = remoteFileCurrentPath;
         remoteFileTitle.textContent='文件管理 - ' + (remoteFileServer.name || remoteFileServer.ip || remoteFileServer.id);
@@ -1245,10 +1247,13 @@ html{font-size:12px}*{margin:0;padding:0;box-sizing:border-box}body{overflow:hid
         fetch('/api/files/' + encodeURIComponent(remoteFileServer.id) + '?path=' + encodeURIComponent(remoteFileCurrentPath), {headers:{'Authorization':'Bearer '+token}})
             .then(function(r){return r.json().then(function(data){return {ok:r.ok,data:data};});})
             .then(function(res){
+                if (requestId !== remoteFileRequestId) return;
                 if(!res.ok) throw new Error(res.data&&res.data.error||'加载失败');
                 renderRemoteFiles((res.data.files||[]).filter(function(f){return f.name!=='.'&&f.name!=='..';}));
             })
-            .catch(function(err){remoteFileList.innerHTML='<div class="menu-item" style="color:#f87171;">'+err.message+'</div>';});
+            .catch(function(err){
+                if (requestId === remoteFileRequestId) remoteFileList.textContent = err.message;
+            });
     }
     function renderRemoteFiles(files) {
         remoteFileList.innerHTML='';
@@ -1278,9 +1283,11 @@ html{font-size:12px}*{margin:0;padding:0;box-sizing:border-box}body{overflow:hid
     }
     function previewRemoteFile(path) {
         if(!remoteFileServer) return;
+        var requestId = remoteFileRequestId;
         fetch('/api/files/' + encodeURIComponent(remoteFileServer.id) + '/read?path=' + encodeURIComponent(path), {headers:{'Authorization':'Bearer '+token}})
             .then(function(r){return r.json().then(function(data){return {ok:r.ok,data:data};});})
             .then(function(res){
+                if (requestId !== remoteFileRequestId) return;
                 if(!res.ok) throw new Error(res.data&&res.data.error||'读取失败');
                 remoteFilePreview.style.display='block';
                 remoteFilePreview.textContent=res.data.content || '';
@@ -1291,14 +1298,15 @@ html{font-size:12px}*{margin:0;padding:0;box-sizing:border-box}body{overflow:hid
         if (!remoteFileDownloadBtn) return;
         remoteFileDownloadBtn.disabled = !remoteSelectedFile || remoteSelectedFile.isDir;
     }
-    function downloadSelectedRemoteFile() {
+    async function downloadSelectedRemoteFile() {
         if (!remoteFileServer || !remoteSelectedFile || remoteSelectedFile.isDir) { showStatusNotice('请选择要下载的文件'); return; }
-        var a=document.createElement('a');
-        a.href='/api/files/' + encodeURIComponent(remoteFileServer.id) + '/download?path=' + encodeURIComponent(remoteSelectedFile.path);
-        a.download=remoteSelectedFile.name || remoteSelectedFile.path.split('/').pop() || 'download';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
+        var file = remoteSelectedFile;
+        var url = '/api/files/' + encodeURIComponent(remoteFileServer.id) + '/download?path=' + encodeURIComponent(file.path);
+        try {
+            await downloadManagedFile(url, token, file.name || file.path.split('/').pop());
+        } catch (err) {
+            showStatusNotice('下载失败: ' + err.message);
+        }
     }
     function uploadRemoteFiles(fileList) {
         if (!remoteFileServer) { showStatusNotice('请先连接服务器'); return; }
@@ -1528,7 +1536,7 @@ html{font-size:12px}*{margin:0;padding:0;box-sizing:border-box}body{overflow:hid
             term.parser.registerOscHandler(133,function(d){var p=d.split(';'),seq=p[0];if(seq==='C'){if(focusedPaneId===sid)stExit.textContent=(parseInt(p[1])||0)===0?'✅':'❌ '+p[1];}else if(seq==='B'){if(focusedPaneId===sid)stExit.textContent='';}});
             term.parser.registerOscHandler(7,function(d){var path=d.replace(/^file:\/\/[^\/]*/,'');if(path){sessionCwds[sid]=path;}});
             term.open(paneDiv); installShiftSelectionReset(term); installTerminalWheelSupport(term, paneDiv);
-            var wsUrl=_wsBase+_wsPath+sid; if(_wsPath.indexOf('/api/')===0) wsUrl+='?token='+token;
+            var wsUrl=localTerminalSocketUrl(sid);
             var shellName=opts.shellName||'';
             var autoPasswords=(opts.autoPasswords&&opts.autoPasswords.length?opts.autoPasswords:[opts.autoPassword||'']).filter(function(p){return !!p;});
             var autoPasswordIndex=0, outputTail='';
@@ -1962,7 +1970,7 @@ html{font-size:12px}*{margin:0;padding:0;box-sizing:border-box}body{overflow:hid
         var fitAddon=new FitAddon.FitAddon();term.loadAddon(fitAddon);
         var searchAddon=new SearchAddon.SearchAddon();term.loadAddon(searchAddon);
         term.open(paneDiv);installShiftSelectionReset(term);installTerminalWheelSupport(term,paneDiv);
-        var wsUrl=_wsBase+_wsPath+sessionId;if(_wsPath.indexOf('/api/')===0)wsUrl+='?token='+token;
+        var wsUrl=localTerminalSocketUrl(sessionId);
         var shellName='',ws=new WebSocket(wsUrl);
         installTerminalShortcuts(term, ws);
         ws.onopen=function(){fitAndSyncTerminal(fitAddon,term,ws);term.focus();focusedPaneId=sessionId;};
@@ -2049,6 +2057,7 @@ html{font-size:12px}*{margin:0;padding:0;box-sizing:border-box}body{overflow:hid
         startServerTerminalById(startupServerId, startupTitle || '服务器终端');
     }
     window.addEventListener('message', function(e) {
+        if (e.source !== window.parent) return;
         var data = e && e.data;
         if (!data || data.type !== 'open-server-terminal' || !data.serverId) return;
         startServerTerminalById(data.serverId, data.title || '服务器终端');
@@ -2057,6 +2066,7 @@ html{font-size:12px}*{margin:0;padding:0;box-sizing:border-box}body{overflow:hid
     // ===== Init =====
     if(startupServerId) startServerTerminal();
     else restoreSessions();
+    if (window.parent !== window) window.parent.postMessage({type: 'local-terminal-ready'}, '*');
 })();
 </script>
 </body>

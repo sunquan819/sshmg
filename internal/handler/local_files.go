@@ -3,8 +3,8 @@ package handler
 import (
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,8 +13,8 @@ import (
 )
 
 type LocalFilesHandler struct {
-	baseDir  string
-	absBase  string
+	baseDir string
+	absBase string
 }
 
 func NewLocalFilesHandler() *LocalFilesHandler {
@@ -31,14 +31,15 @@ func NewLocalFilesHandler() *LocalFilesHandler {
 func (h *LocalFilesHandler) checkPath(relativePath string) (string, error) {
 	relativePath = strings.TrimPrefix(relativePath, "/")
 	relativePath = strings.ReplaceAll(relativePath, "\\", "/")
-	
+
 	fullPath := filepath.Join(h.absBase, relativePath)
 	absFull, err := filepath.Abs(fullPath)
 	if err != nil {
 		return "", err
 	}
 
-	if !strings.HasPrefix(absFull, h.absBase) {
+	relative, err := filepath.Rel(h.absBase, absFull)
+	if err != nil || !filepath.IsLocal(relative) {
 		return "", fmt.Errorf("invalid path")
 	}
 
@@ -142,6 +143,10 @@ func (h *LocalFilesHandler) UploadFile(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "file is required"})
 		return
 	}
+	if !filepath.IsLocal(file.Filename) || strings.ContainsAny(file.Filename, `/\`) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid file name"})
+		return
+	}
 
 	absDir, err := h.checkPath(relativePath)
 	if err != nil {
@@ -194,8 +199,7 @@ func (h *LocalFilesHandler) DownloadFile(c *gin.Context) {
 	}
 
 	filename := filepath.Base(absPath)
-	encodedFilename := url.QueryEscape(filename)
-	c.Header("Content-Disposition", "attachment; filename="+encodedFilename+"; filename*=UTF-8''"+encodedFilename)
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
 	c.Header("Content-Type", "application/octet-stream")
 	c.Header("Content-Length", fmt.Sprintf("%d", info.Size()))
 	c.File(absPath)
@@ -472,4 +476,3 @@ func RegisterLocalFilesRoutes(r *gin.RouterGroup, handler *LocalFilesHandler) {
 		files.DELETE("", handler.DeleteFile)
 	}
 }
-

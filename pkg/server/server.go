@@ -485,10 +485,10 @@ func Start(ctx context.Context, opts Options) (int, error) {
 			}
 		}
 
-		// WebSocket ?????????auth ?????????handler ?????????token
-		api.GET("/ws/terminal/:id", terminalHandler.Connect)
-		api.GET("/ws/container-terminal/:id/:containerId", terminalHandler.ConnectContainerTerminal)
-		api.GET("/ws/local-terminal/:id", localTerminalHandler.Connect)
+		// 终端 WebSocket 与其他 API 使用同一认证中间件。
+		auth.GET("/ws/terminal/:id", terminalHandler.Connect)
+		auth.GET("/ws/container-terminal/:id/:containerId", terminalHandler.ConnectContainerTerminal)
+		auth.GET("/ws/local-terminal/:id", localTerminalHandler.Connect)
 
 		// ???????????
 		containerFiles := auth.Group("/container-files")
@@ -503,10 +503,10 @@ func Start(ctx context.Context, opts Options) (int, error) {
 		}
 	}
 
-	// ?????????????? WebSocket ????
-	r.GET("/ws/terminal/:id", terminalHandler.Connect)
-	r.GET("/ws/container-terminal/:id/:containerId", terminalHandler.ConnectContainerTerminal)
-	r.GET("/ws/local-terminal/:id", localTerminalHandler.Connect)
+	// 保留终端现有的 WebSocket 路径。
+	r.GET("/ws/terminal/:id", middleware.JWTAuth(), terminalHandler.Connect)
+	r.GET("/ws/container-terminal/:id/:containerId", middleware.JWTAuth(), terminalHandler.ConnectContainerTerminal)
+	r.GET("/ws/local-terminal/:id", middleware.JWTAuth(), localTerminalHandler.Connect)
 
 	addr := fmt.Sprintf("0.0.0.0:%d", cfg.Server.Port)
 	srv := &http.Server{Addr: addr, Handler: r}

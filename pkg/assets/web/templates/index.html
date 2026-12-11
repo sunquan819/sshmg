@@ -53,12 +53,12 @@ function toggleTheme(){var d=document.documentElement;if(d.classList.contains('d
         .nav-scrollbar::-webkit-scrollbar-thumb:hover { background: #9ca3af; }
     </style>
 </head>
-<body class="bg-gray-100 dark:bg-gray-900 min-h-screen text-sm" x-data="app()" x-init="init()" onload="checkAuth()">
+<body class="bg-gray-100 dark:bg-gray-900 min-h-screen text-sm" x-data="app()" @message.window="onLocalTerminalReady($event)">
 <div class="flex h-screen overflow-hidden">
 <aside :class="sidebarCollapsed ? 'w-14' : 'w-64'" class="bg-white dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700 flex flex-col transition-all duration-300">
     <div class="p-3 border-b border-gray-200 dark:border-gray-700"><h1 class="text-sm font-bold text-gray-900 dark:text-white whitespace-nowrap" x-show="!sidebarCollapsed">部署管理系统 <span class="text-xs text-gray-400">v1.0.2</span></h1><h1 x-show="sidebarCollapsed" class="text-sm font-bold text-gray-900 dark:text-white text-center">D</h1></div>
         <nav class="p-2 space-y-1 flex-1 overflow-y-auto nav-scrollbar">
-            <a href="#" @click.prevent="activeTab='servers'" :class="activeTab==='servers'?'bg-blue-100 dark:bg-blue-900 text-blue-600 dark:text-blue-400':'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'" class="flex items-center px-2 py-1.5 rounded text-sm transition gap-2"><span class="flex-shrink-0 w-5 text-center">🖥️</span><span x-show="!sidebarCollapsed" class="truncate">服务器</span></a>
+            <a href="/" @click.prevent="showHome()" title="服务器管理" :class="activeTab==='servers'?'bg-blue-100 dark:bg-blue-900 text-blue-600 dark:text-blue-400':'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'" class="flex items-center px-2 py-1.5 rounded text-sm transition gap-2"><span class="flex-shrink-0 w-5 text-center">🖥️</span><span x-show="!sidebarCollapsed" class="truncate">服务器</span></a>
         <a href="#" @click.prevent="loadPage('infrastructure', '/infrastructure?token=' + getToken())" :class="activeTab==='page' && activeSubpage==='infrastructure'?'bg-blue-100 dark:bg-blue-900 text-blue-600 dark:text-blue-400':'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'" class="flex items-center px-2 py-1.5 rounded text-sm transition gap-2"><span class="flex-shrink-0 w-5 text-center">⚙️</span><span x-show="!sidebarCollapsed" class="truncate">基础设施</span></a>
         <a href="#" @click.prevent="activeTab='services'" :class="activeTab==='services'?'bg-blue-100 dark:bg-blue-900 text-blue-600 dark:text-blue-400':'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'" class="flex items-center px-2 py-1.5 rounded text-sm transition gap-2"><span class="flex-shrink-0 w-5 text-center">🚀</span><span x-show="!sidebarCollapsed" class="truncate">服务部署</span></a>
         <a href="#" @click.prevent="activeTab='instances'" :class="activeTab==='instances'?'bg-blue-100 dark:bg-blue-900 text-blue-600 dark:text-blue-400':'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'" class="flex items-center px-2 py-1.5 rounded text-sm transition gap-2"><span class="flex-shrink-0 w-5 text-center">📦</span><span x-show="!sidebarCollapsed" class="truncate">我的实例</span></a>
@@ -74,7 +74,7 @@ function toggleTheme(){var d=document.documentElement;if(d.classList.contains('d
         <a href="#" @click.prevent="loadPage('terminal-logs', '/terminal-logs?token=' + getToken())" :class="activeTab==='page' && activeSubpage==='terminal-logs'?'bg-blue-100 dark:bg-blue-900 text-blue-600 dark:text-blue-400':'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'" class="flex items-center px-2 py-1.5 rounded text-sm transition gap-2"><span class="flex-shrink-0 w-5 text-center">📋</span><span x-show="!sidebarCollapsed" class="truncate">终端日志</span></a>
         <a href="#" @click.prevent="openLocalTerminal()" :class="activeTab==='page' && activeSubpage==='local-terminal'?'bg-blue-100 dark:bg-blue-900 text-blue-600 dark:text-blue-400':'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'" class="flex items-center px-2 py-1.5 rounded text-sm transition gap-2"><span class="flex-shrink-0 w-5 text-center">💻</span><span x-show="!sidebarCollapsed" class="truncate">本地终端</span></a>
         <a href="#" @click.prevent="returnWebTerminal()" :class="activeTab==='page' && activeSubpage==='web-terminal'?'bg-blue-100 dark:bg-blue-900 text-blue-600 dark:text-blue-400':'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'" class="flex items-center px-2 py-1.5 rounded text-sm transition gap-2"><span class="flex-shrink-0 w-5 text-center">🌐</span><span x-show="!sidebarCollapsed" class="truncate">Web终端</span></a>
-        <a href="#" @click.prevent="loadPage('files', '/files?token=' + getToken())" :class="activeTab==='page' && activeSubpage==='files'?'bg-blue-100 dark:bg-blue-900 text-blue-600 dark:text-blue-400':'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'" class="flex items-center px-2 py-1.5 rounded text-sm transition gap-2"><span class="flex-shrink-0 w-5 text-center">📁</span><span x-show="!sidebarCollapsed" class="truncate">文件管理</span></a>
+        <a href="#" @click.prevent="loadPage('files', desktopAwareUrl('/files?token=' + encodeURIComponent(getToken())))" :class="activeTab==='page' && activeSubpage==='files'?'bg-blue-100 dark:bg-blue-900 text-blue-600 dark:text-blue-400':'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'" class="flex items-center px-2 py-1.5 rounded text-sm transition gap-2"><span class="flex-shrink-0 w-5 text-center">📁</span><span x-show="!sidebarCollapsed" class="truncate">文件管理</span></a>
         <a href="/artifacts/rdp-agent.exe" download class="flex items-center px-2 py-1.5 rounded text-sm transition gap-2 text-green-600 dark:text-green-400 hover:bg-gray-100 dark:hover:bg-gray-700"><span class="flex-shrink-0 w-5 text-center">⬇️</span><span x-show="!sidebarCollapsed" class="truncate">RDP Agent</span></a>
         <a href="#" @click.prevent="openSettings()" :class="activeTab==='settings'?'bg-blue-100 dark:bg-blue-900 text-blue-600 dark:text-blue-400':'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'" class="flex items-center px-2 py-1.5 rounded text-sm transition gap-2"><span class="flex-shrink-0 w-5 text-center">⚙</span><span x-show="!sidebarCollapsed" class="truncate">设置</span></a>
     </nav>
@@ -96,11 +96,17 @@ function toggleTheme(){var d=document.documentElement;if(d.classList.contains('d
     </div>
 </aside>
 <main class="flex-1 flex flex-col min-h-0">
-    <header class="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-4 py-3 flex justify-between items-center"><h2 class="text-sm font-semibold text-gray-900 dark:text-white" x-text="pageTitle"></h2><button @click="logout()" class="bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-300 px-3 py-1 rounded text-sm">退出</button></header>
+    <header class="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-4 py-3 flex justify-between items-center">
+        <div class="flex items-center gap-3">
+            <a href="/" @click.prevent="showHome()" x-show="activeTab !== 'servers'" style="display:none" class="text-sm text-blue-600 dark:text-blue-200">← 返回首页</a>
+            <h2 class="text-sm font-semibold text-gray-900 dark:text-white" x-text="pageTitle"></h2>
+        </div>
+        <button @click="logout()" class="bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-300 px-3 py-1 rounded text-sm">退出</button>
+    </header>
     <div x-show="activeTab !== 'page'" class="flex-1 p-4 overflow-y-auto">
         <div x-show="activeTab==='servers'">
             <div class="mb-4 flex items-center space-x-2 flex-wrap gap-2">
-                <button @click="showAddServerModal=true" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded">➕ 添加服务器</button>
+                <button @click="openAddServer()" :disabled="loadingServerForm" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded">➕ 添加服务器</button>
                 <input type="file" id="importFile" onchange="importServersFromFile(event)" accept=".csv,.xsh,.txt" class="hidden">
                 <button onclick="document.getElementById('importFile').click()" class="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded">📥 导入</button>
                 <button @click="loadServers()" :disabled="loading" class="bg-gray-600 hover:bg-gray-700 disabled:opacity-50 text-white px-4 py-2 rounded flex items-center">
@@ -134,8 +140,8 @@ function toggleTheme(){var d=document.documentElement;if(d.classList.contains('d
                             <span :class="server.status==='online'?'bg-green-100 text-green-800':'bg-red-100 text-red-800'" class="px-2 py-1 rounded text-xs" x-text="server.status==='online'?'在线':'离线'"></span>
                         </div>
                         <div class="flex space-x-2 pt-3 border-t border-gray-200 dark:border-gray-700">
-                            <button @click="copyServer(server)" class="flex-1 bg-gray-500 hover:bg-gray-600 text-white px-2 py-1.5 rounded text-sm">复制</button>
-                            <button @click="editServer(server)" class="flex-1 bg-yellow-500 hover:bg-yellow-600 text-white px-2 py-1.5 rounded text-sm">编辑</button>
+                            <button @click="openServerForm(server, true)" :disabled="loadingServerForm" class="flex-1 bg-gray-500 hover:bg-gray-600 text-white px-2 py-1.5 rounded text-sm">复制</button>
+                            <button @click="openServerForm(server, false)" :disabled="loadingServerForm" class="flex-1 bg-yellow-500 hover:bg-yellow-600 text-white px-2 py-1.5 rounded text-sm">编辑</button>
                             <button @click="testConnection(server.id)" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white px-2 py-1.5 rounded text-sm">测试</button>
                             <template x-if="server.os_type === 'linux'">
                                 <button @click="openWebTerminal(server)" class="flex-1 bg-purple-500 hover:bg-purple-600 text-white px-2 py-1.5 rounded text-sm">Web终端</button>
@@ -388,8 +394,8 @@ function toggleTheme(){var d=document.documentElement;if(d.classList.contains('d
             </div>
         </div>
         <div class="flex justify-end space-x-2 mt-4">
-            <button type="button" @click="showAddServerModal=false; editingServer=null" class="px-3 py-1.5 text-sm text-gray-700 dark:text-gray-300">取消</button>
-            <button type="button" @click="editingServer ? updateServer() : addServer()" class="px-3 py-1.5 text-sm bg-blue-600 hover:bg-blue-700 text-white rounded" x-text="editingServer ? '保存' : '添加'"></button>
+            <button type="button" @click="closeServerForm()" :disabled="savingServer" class="px-3 py-1.5 text-sm text-gray-700 dark:text-gray-300">取消</button>
+            <button type="button" @click="saveServer()" :disabled="savingServer" class="px-3 py-1.5 text-sm bg-blue-600 hover:bg-blue-700 text-white rounded" x-text="editingServer ? '保存' : '添加'"></button>
         </div>
     </div>
 </div>
@@ -398,23 +404,10 @@ const DEPLOY_MANAGER_DESKTOP = {{if .Desktop}}true{{else}}false{{end}};
 const DEPLOY_MANAGER_DESKTOP_PORT = {{if .DesktopPort}}{{.DesktopPort}}{{else}}0{{end}};
 function desktopAwareUrl(path) {
     if (DEPLOY_MANAGER_DESKTOP && DEPLOY_MANAGER_DESKTOP_PORT) {
+        if (location.port === String(DEPLOY_MANAGER_DESKTOP_PORT)) return path;
         return 'http://127.0.0.1:' + DEPLOY_MANAGER_DESKTOP_PORT + path;
     }
     return path;
-}
-function checkAuth() {
-    // 从URL参数读取token
-    const urlParams = new URLSearchParams(window.location.search);
-    const urlToken = urlParams.get('token');
-    if (urlToken) {
-        localStorage.setItem('access_token', urlToken);
-    }
-    
-    var userStr = localStorage.getItem('user');
-    var token = localStorage.getItem('access_token');
-    if (!userStr || !token) {
-        window.location.href = '/login';
-    }
 }
 const services = [
     { id: 'nginx', name: 'Nginx', icon: '🌐', version: '1.25', description: 'Web 服务器/反向代理', compose: "version: '3.8'\nservices:\n  nginx:\n    image: nginx:latest\n    ports:\n      - '80:80'\n      - '443:443'\n    restart: unless-stopped" },
@@ -462,6 +455,10 @@ function importServersFromFile(event) {
     event.target.value = '';
 }
 
+function emptyServerForm() {
+    return { name: '', ip: '', port: 22, os_type: 'linux', server_type: 'server', username: '', password: '', ssh_key: '', group: '', description: '', jump_enabled: false, jump_server_id: '', jump_ip: '', jump_port: 22, jump_user: '', jump_password: '', jump_key: '', proxy_enabled: false, proxy_server_id: '', proxy_type: 'socks5', proxy_host: '', proxy_port: 7890 };
+}
+
 function app() {
     return {
         activeTab: 'servers',
@@ -469,6 +466,8 @@ function app() {
         sidebarCollapsed: false,
         pageUrl: '',
         localTerminalUrl: '',
+        localTerminalReady: false,
+        pendingLocalTerminals: [],
         webTerminalUrl: '',
         activeSubpage: '',
         desktopSettings: { fixedPort: 0, allowLAN: false, currentPort: DEPLOY_MANAGER_DESKTOP_PORT, currentBindHost: '127.0.0.1', settingsPath: '', restartRequired: false },
@@ -500,7 +499,9 @@ function app() {
         showTerminalModal: false,
         currentTerminalServer: null,
         editingServer: null,
-        newServer: { name: '', ip: '', port: 22, os_type: 'linux', server_type: 'server', username: '', password: '', group: '', jump_enabled: false, jump_server_id: '', jump_ip: '', jump_port: 22, jump_user: '', jump_password: '', proxy_enabled: false, proxy_server_id: '', proxy_type: 'socks5', proxy_host: '', proxy_port: 7890 },
+        newServer: emptyServerForm(),
+        loadingServerForm: false,
+        savingServer: false,
         groupFilter: '',
         searchFilter: '',
         loading: false,
@@ -523,6 +524,13 @@ function app() {
             return [...new Set(groups)];
         },
         toggleSidebar() { this.sidebarCollapsed = !this.sidebarCollapsed; },
+        showHome() {
+            this.activeTab = 'servers';
+            this.activeSubpage = '';
+            this.pageTitle = '服务器管理';
+            this.pageUrl = '';
+            this.sidebarCollapsed = false;
+        },
         isLocalTerminalUrl(url) {
             return !!url && url.indexOf('/local-terminal') >= 0;
         },
@@ -562,12 +570,24 @@ function app() {
             }
             this.loadPage('local-terminal', desktopAwareUrl('/local-terminal?token=' + encodeURIComponent(token)));
         },
+        onLocalTerminalReady(event) {
+            if (event.data?.type !== 'local-terminal-ready' || !this.localTerminalUrl) return;
+            const iframe = document.getElementById('local-terminal-frame');
+            const origin = new URL(this.localTerminalUrl, location.href).origin;
+            if (!iframe || event.source !== iframe.contentWindow || event.origin !== origin) return;
+            this.localTerminalReady = true;
+            for (const request of this.pendingLocalTerminals.splice(0)) {
+                iframe.contentWindow.postMessage(request, origin);
+            }
+        },
         changeFontSize(delta) {
             this.fontSize = Math.max(8, Math.min(24, this.fontSize + delta));
             document.documentElement.style.fontSize = this.fontSize + 'px';
             localStorage.setItem('fontSize', this.fontSize);
         },
         init() {
+            const urlToken = new URLSearchParams(window.location.search).get('token');
+            if (urlToken) localStorage.setItem('access_token', urlToken);
             var _t = localStorage.getItem('access_token');
             if (!_t) { window.location.href = '/login'; return; }
             try { var _p = JSON.parse(atob(_t.split('.')[1])); if (_p.exp * 1000 < Date.now()) { localStorage.removeItem('access_token'); window.location.href = '/login'; return; } } catch(e) {}
@@ -596,9 +616,9 @@ function app() {
             setInterval(function() {
                 fetch('/api/user', { headers: { 'Authorization': 'Bearer ' + localStorage.getItem('access_token') } })
                     .then(function(res) {
-                        if (!res.ok) { window.location.href = '/login'; }
+                        if (res.status === 401) { window.location.href = '/login'; }
                     })
-                    .catch(function() { window.location.href = '/login'; });
+                    .catch(function(err) { console.warn('Session check failed:', err); });
             }, 60000);
         },
         getToken() { return localStorage.getItem('access_token'); },
@@ -697,60 +717,45 @@ function app() {
                 if (res.ok) this.loadCommands();
             } catch (e) { console.error(e); }
         },
-        async addServer() {
-            try {
-                const { jump_port, jump_server_id, ...serverData } = this.newServer;
-                serverData.port = parseInt(serverData.port) || 22;
-                serverData.jump_port = parseInt(jump_port) || 22;
-                serverData.jump_server_id = parseInt(jump_server_id) || 0;
-                console.log('添加服务器, jump_server_id:', serverData.jump_server_id);
-                const res = await fetch('/api/servers', { method: 'POST', headers: { 'Authorization': 'Bearer ' + this.getToken(), 'Content-Type': 'application/json' }, body: JSON.stringify(serverData) });
-                const data = await res.json();
-                if (res.ok && data.id) {
-                    this.loadServers();
-                    this.showAddServerModal = false;
-                    this.newServer = { name: '', ip: '', port: 22, username: '', password: '', group: '', jump_enabled: false, jump_server_id: '', jump_ip: '', jump_port: 22, jump_user: '', jump_password: '', proxy_enabled: false, proxy_server_id: '', proxy_type: 'socks5', proxy_host: '', proxy_port: 7890 };
-                } else { alert('添加失败：' + (data.error || 'Unknown error')); }
-            } catch (e) {
-                this.loadServers();
-                this.showAddServerModal = false;
-                this.newServer = { name: '', ip: '', port: 22, username: '', password: '', group: '', jump_enabled: false, jump_server_id: '', jump_ip: '', jump_port: 22, jump_user: '', jump_password: '', proxy_enabled: false, proxy_server_id: '', proxy_type: 'socks5', proxy_host: '', proxy_port: 7890 };
-            }
-        },
-        async copyServer(server) {
-            try {
-                const res = await fetch('/api/servers/' + server.id + '/full', { headers: { 'Authorization': 'Bearer ' + this.getToken() } });
-                const data = await res.json();
-                const copy = {
-                    ...data,
-                    name: data.name + ' (副本)',
-                    id: undefined,
-                    jump_server_id: data.jump_server_id || '',
-                };
-                this.editingServer = null;
-                this.newServer = copy;
-                this.showAddServerModal = true;
-                this.showToast('已复制服务器，请修改名称后保存', 'success');
-            } catch (e) {
-                console.error(e);
-                this.showToast('复制失败', 'error');
-            }
-        },
-
-        editServer(server) {
-            this.editingServer = server;
-            this.newServer = {
-                ...server,
-                jump_server_id: server.jump_server_id || (server.jump_ip ? this.servers.find(s => s.ip === server.jump_ip)?.id || '' : ''),
-                proxy_server_id: server.proxy_host ? this.servers.find(s => s.ip === server.proxy_host)?.id || '' : ''
-            };
-            if (this.newServer.jump_server_id) {
-                this.applyJumpServer();
-            }
-            if (this.newServer.proxy_server_id) {
-                this.applyProxyServer();
-            }
+        openAddServer() {
+            this.closeServerForm();
             this.showAddServerModal = true;
+        },
+        closeServerForm() {
+            this.showAddServerModal = false;
+            this.editingServer = null;
+            this.newServer = emptyServerForm();
+        },
+        async openServerForm(server, copy) {
+            if (this.loadingServerForm) return;
+            this.loadingServerForm = true;
+            try {
+                const res = await fetch('/api/servers/' + encodeURIComponent(server.id) + '/full', {
+                    headers: { 'Authorization': 'Bearer ' + this.getToken() }
+                });
+                const config = await res.json();
+                if (!res.ok || !config.id) throw new Error(config.error || '无法读取服务器配置');
+
+                const form = emptyServerForm();
+                for (const key of Object.keys(form)) {
+                    if (config[key] !== undefined && config[key] !== null) form[key] = config[key];
+                }
+                form.os_type = config.os_type || server.os_type || 'linux';
+                form.server_type = config.server_type || server.server_type || 'server';
+                form.jump_server_id = form.jump_server_id || '';
+                form.proxy_server_id = this.proxyServers.find(proxy =>
+                    proxy.ip === form.proxy_host && Number(proxy.port) === Number(form.proxy_port)
+                )?.id || '';
+                if (copy) form.name += ' (副本)';
+
+                this.newServer = form;
+                this.editingServer = copy ? null : server;
+                this.showAddServerModal = true;
+            } catch (err) {
+                alert((copy ? '复制失败：' : '读取服务器失败：') + err.message);
+            } finally {
+                this.loadingServerForm = false;
+            }
         },
         async applyJumpServer() {
             if (!this.newServer.jump_server_id) {
@@ -758,6 +763,7 @@ function app() {
                 this.newServer.jump_port = 22;
                 this.newServer.jump_user = '';
                 this.newServer.jump_password = '';
+                this.newServer.jump_key = '';
                 return;
             }
             try {
@@ -768,6 +774,7 @@ function app() {
                     this.newServer.jump_port = data.port || 22;
                     this.newServer.jump_user = data.username;
                     this.newServer.jump_password = data.password || '';
+                    this.newServer.jump_key = data.ssh_key || '';
                 }
             } catch (e) {
                 console.error('Failed to get jump server info:', e);
@@ -779,6 +786,7 @@ function app() {
             this.newServer.jump_port = 22;
             this.newServer.jump_user = '';
             this.newServer.jump_password = '';
+            this.newServer.jump_key = '';
         },
         async applyProxyServer() {
             if (!this.newServer.proxy_server_id) {
@@ -803,26 +811,38 @@ function app() {
             this.newServer.proxy_port = 7890;
             this.newServer.proxy_type = 'socks5';
         },
-        async updateServer() {
+        async saveServer() {
+            if (this.savingServer) return;
+            const { proxy_server_id, ...serverData } = this.newServer;
+            serverData.name = serverData.name.trim();
+            serverData.ip = serverData.ip.trim();
+            if (!serverData.name || !serverData.ip) {
+                alert('请填写名称和 IP 地址');
+                return;
+            }
+            serverData.port = Number(serverData.port) || 22;
+            serverData.jump_port = Number(serverData.jump_port) || 22;
+            serverData.jump_server_id = Number(serverData.jump_server_id) || 0;
+            serverData.proxy_port = Number(serverData.proxy_port) || 7890;
+
+            const editing = this.editingServer;
+            const url = editing ? '/api/servers/' + encodeURIComponent(editing.id) : '/api/servers';
+            this.savingServer = true;
             try {
-                const { jump_port, jump_server_id, ...serverData } = this.newServer;
-                serverData.port = parseInt(serverData.port) || 22;
-                serverData.jump_port = parseInt(jump_port) || 22;
-                serverData.jump_server_id = parseInt(jump_server_id) || 0;
-                console.log('保存服务器, jump_server_id:', serverData.jump_server_id, this.newServer.jump_server_id);
-                const res = await fetch('/api/servers/' + this.editingServer.id, { method: 'PUT', headers: { 'Authorization': 'Bearer ' + this.getToken(), 'Content-Type': 'application/json' }, body: JSON.stringify(serverData) });
+                const res = await fetch(url, {
+                    method: editing ? 'PUT' : 'POST',
+                    headers: { 'Authorization': 'Bearer ' + this.getToken(), 'Content-Type': 'application/json' },
+                    body: JSON.stringify(serverData)
+                });
                 const data = await res.json();
-                if (res.ok) {
-                    const idx = this.servers.findIndex(s => s.id === this.editingServer.id);
-                    if (idx >= 0) {
-                        this.servers[idx] = { ...this.servers[idx], ...this.newServer };
-                        localStorage.setItem('servers', JSON.stringify(this.servers));
-                    }
-                    this.showAddServerModal = false;
-                    this.editingServer = null;
-                    this.newServer = { name: '', ip: '', port: 22, username: '', password: '', group: '', jump_enabled: false, jump_server_id: '', jump_ip: '', jump_port: 22, jump_user: '', jump_password: '', proxy_enabled: false, proxy_server_id: '', proxy_type: 'socks5', proxy_host: '', proxy_port: 7890 };
-                } else { alert('更新失败：' + (data.error || 'Unknown error')); }
-            } catch (e) { alert('更新失败：' + e); }
+                if (!res.ok || !data.id) throw new Error(data.error || 'HTTP ' + res.status);
+                this.closeServerForm();
+                await this.loadServers();
+            } catch (err) {
+                alert((editing ? '更新失败：' : '添加失败：') + err.message);
+            } finally {
+                this.savingServer = false;
+            }
         },
         showComposeEditor(service) {
             this.editingService = service;
@@ -1045,7 +1065,7 @@ function app() {
             if (!token) { alert('请先登录'); return; }
             if (DEPLOY_MANAGER_DESKTOP) {
                 const title = server.name || server.ip || ('服务器 ' + server.id);
-                const iframe = document.getElementById('local-terminal-frame') || document.querySelector('iframe');
+                const iframe = document.getElementById('local-terminal-frame');
                 if (iframe && iframe.contentWindow && (this.localTerminalUrl || this.isLocalTerminalUrl(this.pageUrl))) {
                     this.localTerminalUrl = this.localTerminalUrl || this.pageUrl;
                     this.pageUrl = this.localTerminalUrl;
@@ -1053,7 +1073,13 @@ function app() {
                     this.activeTab = 'page';
                     this.activeSubpage = 'remote-terminal';
                     this.pageTitle = '服务器终端';
-                    iframe.contentWindow.postMessage({ type: 'open-server-terminal', serverId: server.id, title: title }, '*');
+                    const request = { type: 'open-server-terminal', serverId: server.id, title };
+                    if (this.localTerminalReady) {
+                        const origin = new URL(this.localTerminalUrl, location.href).origin;
+                        iframe.contentWindow.postMessage(request, origin);
+                    } else {
+                        this.pendingLocalTerminals.push(request);
+                    }
                     return;
                 }
                 const localPath = '/local-terminal?token=' + encodeURIComponent(token) +

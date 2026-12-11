@@ -2,10 +2,9 @@ package handler
 
 import (
 	"encoding/base64"
-	"io"
 	"log"
+	"mime"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -193,13 +192,7 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 	}
 	defer multipartFile.Close()
 
-	data, err := io.ReadAll(multipartFile)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	actualPath, err := service.FileSvc.UploadFile(&server, path, data)
+	actualPath, err := service.FileSvc.UploadFile(&server, path, multipartFile)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -236,20 +229,23 @@ func (h *FileHandler) DownloadFile(c *gin.Context) {
 		filename = filename[idx+1:]
 	}
 
-	// Encode filename for Content-Disposition header
-	encodedFilename := url.QueryEscape(filename)
-	c.Header("Content-Disposition", "attachment; filename="+encodedFilename+"; filename*=UTF-8''"+encodedFilename)
-	c.Header("Content-Type", "application/octet-stream")
-	c.Header("Accept-Ranges", "bytes")
-	c.Header("Content-Transfer-Encoding", "binary")
+	writeRemoteDownload(c, &server, path, filename)
+}
 
-	// 性能优化:用 SFTP 直接流式写到 HTTP response,不再走 base64 + stdout
-	// (之前 base64 方案:整个文件读进 Go 内存,大文件直接卡死 / 内存爆)
-	// SFTP 走 SSH 文件传输协议,流式 io.Copy,大文件也 OK
-	if err := service.SSHSvc.DownloadToWriter(&server, path, c.Writer); err != nil {
-		// 已经写过 header 就只能 log,不能 c.JSON(否则 panic)
+func writeRemoteDownload(c *gin.Context, server *model.Server, path, filename string) {
+	onReady := func(size int64) {
+		c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+		c.Header("Content-Type", "application/octet-stream")
+		c.Header("Content-Length", strconv.FormatInt(size, 10))
+	}
+	if err := service.SSHSvc.DownloadToWriter(server, path, c.Writer, onReady); err != nil {
 		log.Printf("[DownloadFile] SFTP download failed server=%s path=%s: %v", server.Name, path, err)
-		return
+		if !c.Writer.Written() {
+			c.Writer.Header().Del("Content-Disposition")
+			c.Writer.Header().Del("Content-Type")
+			c.Writer.Header().Del("Content-Length")
+			c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		}
 	}
 }
 

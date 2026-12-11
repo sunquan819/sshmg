@@ -102,6 +102,8 @@ type ServerFullDTO struct {
 	Password     string          `json:"password"`
 	SSHKey       string          `json:"ssh_key"`
 	Group        string          `json:"group"`
+	OsType       string          `json:"os_type"`
+	ServerType   string          `json:"server_type"`
 	Description  string          `json:"description"`
 	Status       string          `json:"status"`
 	JumpEnabled  bool            `json:"jump_enabled"`
@@ -128,6 +130,8 @@ func buildServerFullDTO(server model.Server) ServerFullDTO {
 		Password:     server.Password,
 		SSHKey:       server.SSHKey,
 		Group:        server.Group,
+		OsType:       server.OsType,
+		ServerType:   server.ServerType,
 		Description:  server.Description,
 		Status:       server.Status,
 		JumpEnabled:  server.JumpEnabled,
@@ -418,11 +422,31 @@ func (h *ServerHandler) UpdateServer(c *gin.Context) {
 		updates["proxy_port"] = req.ProxyPort
 	}
 
+	connectionFields := map[string]any{
+		"ip": server.IP, "port": server.Port, "username": server.Username,
+		"password": server.Password, "ssh_key": server.SSHKey,
+		"jump_enabled": server.JumpEnabled, "jump_server_id": server.JumpServerID,
+		"jump_ip": server.JumpIP, "jump_port": server.JumpPort, "jump_user": server.JumpUser,
+		"jump_password": server.JumpPassword, "jump_key": server.JumpKey,
+		"proxy_enabled": server.ProxyEnabled, "proxy_type": server.ProxyType,
+		"proxy_host": server.ProxyHost, "proxy_port": server.ProxyPort,
+	}
+	connectionChanged := false
+	for field, current := range connectionFields {
+		if value, provided := updates[field]; provided && value != current {
+			connectionChanged = true
+			break
+		}
+	}
+
 	if err := database.DB.Model(&server).Updates(updates).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
+	if connectionChanged {
+		service.SSHSvc.RemoveClient(server.ID)
+	}
 	c.JSON(http.StatusOK, server)
 }
 

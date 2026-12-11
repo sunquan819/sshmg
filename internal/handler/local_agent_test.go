@@ -10,6 +10,18 @@ import (
 )
 
 func TestResolveAgentCommand(t *testing.T) {
+	dir := t.TempDir()
+	for _, agent := range []string{"opencode", "codex"} {
+		name, contents := agent, "#!/bin/sh\nexit 0\n"
+		if runtime.GOOS == "windows" {
+			name, contents = agent+".cmd", "@exit /b 0\r\n"
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
 	cases := []struct {
 		name      string
 		agentID   string

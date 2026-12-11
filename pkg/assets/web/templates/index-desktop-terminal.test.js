@@ -126,6 +126,7 @@ async function assertDesktopLaunchPostsToExistingTerminal(page, html) {
     vm.activeTab = 'page';
     vm.activeSubpage = 'remote-terminal';
     vm.pageUrl = 'http://127.0.0.1:45678/local-terminal?token=token&startupServerId=1&startupTitle=harbor';
+    vm.localTerminalReady = true;
     await vm.openTerminalFull({ id: 3, name: 'mysql', ip: '10.0.0.8', os_type: 'linux' });
     return { posted, pageUrl: vm.pageUrl, sidebarCollapsed: vm.sidebarCollapsed };
   });
@@ -135,7 +136,7 @@ async function assertDesktopLaunchPostsToExistingTerminal(page, html) {
     serverId: 3,
     title: 'mysql',
   });
-  assert.strictEqual(result.posted[0].targetOrigin, '*');
+  assert.strictEqual(result.posted[0].targetOrigin, 'http://127.0.0.1:45678');
   assert.ok(result.pageUrl.includes('startupServerId=1'), 'postMessage launch should keep the existing local terminal iframe and let it add a new tab');
   assert.strictEqual(result.sidebarCollapsed, true);
 }
@@ -312,6 +313,7 @@ async function assertDesktopLocalTerminalMenuKeepsExistingTerminal(page, html) {
     vm.activeSubpage = 'remote-terminal';
     vm.pageTitle = '服务器终端';
     vm.pageUrl = 'http://127.0.0.1:45678/local-terminal?token=token&startupServerId=1&startupTitle=harbor';
+    vm.localTerminalReady = true;
     vm.openLocalTerminal();
     return { activeSubpage: vm.activeSubpage, pageTitle: vm.pageTitle, pageUrl: vm.pageUrl };
   });
@@ -378,6 +380,7 @@ async function assertServerLaunchAfterLocalMenuStillPosts(page, html) {
     vm.activeSubpage = 'remote-terminal';
     vm.pageTitle = '服务器终端';
     vm.pageUrl = 'http://127.0.0.1:45678/local-terminal?token=token&startupServerId=1&startupTitle=harbor';
+    vm.localTerminalReady = true;
     vm.openLocalTerminal();
     const afterMenu = { activeSubpage: vm.activeSubpage, pageTitle: vm.pageTitle, pageUrl: vm.pageUrl };
     await vm.openTerminalFull({ id: 2, name: 'mysql', ip: '10.0.0.8', os_type: 'linux' });
@@ -412,6 +415,7 @@ async function assertServerLaunchFromServerListStillPosts(page, html) {
     vm.activeSubpage = 'remote-terminal';
     vm.pageTitle = '服务器终端';
     vm.pageUrl = 'http://127.0.0.1:45678/local-terminal?token=token&startupServerId=1&startupTitle=harbor';
+    vm.localTerminalReady = true;
     await vm.openTerminalFull({ id: 2, name: 'mysql', ip: '10.0.0.8', os_type: 'linux' });
     return {
       posted,

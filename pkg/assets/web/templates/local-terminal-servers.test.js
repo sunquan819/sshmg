@@ -30,6 +30,7 @@ window.__sentData = [];
 window.__postedBodies = [];
 window.__sockets = [];
 window.__downloadClicks = [];
+window.__downloadRequests = [];
 window.__uploadedFiles = [];
 HTMLAnchorElement.prototype.click = function() {
   window.__downloadClicks.push({ href: this.href, download: this.download });
@@ -57,6 +58,10 @@ window.fetch = function(url, opts) {
     return Promise.resolve({ json: function() { return Promise.resolve(full); } });
   }
   if (url.indexOf('/api/servers') >= 0) return Promise.resolve({ json: function() { return Promise.resolve({ servers: servers }); } });
+  if (url.indexOf('/api/files/1/download') >= 0) {
+    window.__downloadRequests.push({ url: url, authorization: opts.headers.Authorization });
+    return Promise.resolve(new Response(new Blob(['contents'])));
+  }
   if (url.indexOf('/api/files/1/read') >= 0) {
     return Promise.resolve({ ok: true, json: function() { return Promise.resolve({ path: '/etc/hosts', content: '127.0.0.1 localhost' }); } });
   }
@@ -117,6 +122,8 @@ localStorage.removeItem('terminal-sessions');
 (function() {`
   );
 
+  html = html.replace('</head>', () => '<script>' + fs.readFileSync(path.join(__dirname, '../static/js/file-download.js'), 'utf8') + '</script></head>');
+
   const executablePath = findBrowserExecutable();
   const browser = await chromium.launch(executablePath ? { executablePath } : {});
   const page = await browser.newPage();
@@ -154,11 +161,14 @@ localStorage.removeItem('terminal-sessions');
     await page.waitForSelector('#remote-file-panel [data-file-path="/etc/hosts"]');
     await page.click('#remote-file-panel [data-file-path="/etc/hosts"]');
     await page.click('#remote-file-download');
-    assert.strictEqual(
-      await page.evaluate(() => decodeURIComponent(new URL(window.__downloadClicks[0].href).searchParams.get('path'))),
-      '/etc/hosts',
-      'download should target the selected remote file'
-    );
+    await page.waitForFunction(() => window.__downloadClicks.length === 1);
+    const download = await page.evaluate(() => ({
+      request: window.__downloadRequests[0],
+      link: window.__downloadClicks[0],
+    }));
+    assert.strictEqual(new URL(download.request.url, 'http://local-terminal.test').searchParams.get('path'), '/etc/hosts');
+    assert.strictEqual(download.request.authorization, 'Bearer test-token');
+    assert.strictEqual(download.link.download, 'hosts');
     await page.setInputFiles('#remote-file-upload-input', {
       name: 'new.txt',
       mimeType: 'text/plain',

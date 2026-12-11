@@ -3,14 +3,14 @@ package service
 import (
 	"encoding/base64"
 	"fmt"
-	"log"
-	"path/filepath"
+	"io"
+	"path"
+	"regexp"
 	"strings"
 	"time"
 
 	"deploy-manager/internal/model"
 	sshPkg "deploy-manager/pkg/ssh"
-	"golang.org/x/crypto/ssh"
 )
 
 type FileService struct{}
@@ -32,35 +32,15 @@ func (s *FileService) ListFiles(server *model.Server, path string) ([]FileInfo, 
 		path = "/" + path
 	}
 
-	cmd := fmt.Sprintf(`ls -la "%s" 2>&1`, path)
-	log.Printf("[FileService] ListFiles: server=%s, user=%s, path=%s", server.IP, server.Username, path)
+	cmd := "LC_ALL=C ls -la -- " + quoteRemotePath(path)
 	output, err := SSHSvc.ExecuteCommand(server, cmd, 15*time.Second)
-	log.Printf("[FileService] ListFiles output: %s, err: %v", output, err)
-
-	// Check output for errors even if err is nil
-	fullOutput := output
 	if err != nil {
-		fullOutput = output + err.Error()
-	}
-	log.Printf("[FileService] ListFiles fullOutput: %s", fullOutput)
-
-	if strings.Contains(fullOutput, "权限不够") || strings.Contains(fullOutput, "权限不足") || strings.Contains(fullOutput, "permission denied") {
-		return nil, fmt.Errorf("权限不足，无法访问: %s", path)
-	}
-	if strings.Contains(fullOutput, "No such file or directory") || strings.Contains(fullOutput, "不存在") {
-		return nil, fmt.Errorf("目录不存在: %s", path)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("无法获取文件列表: %s", fullOutput)
+		return nil, fmt.Errorf("cannot list remote directory: %w: %s", err, strings.TrimSpace(output))
 	}
 
-	var files []FileInfo
+	files := make([]FileInfo, 0)
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if len(line) == 0 || strings.HasPrefix(line, "total") {
-			continue
-		}
 		info := parseLsLine(line, path)
 		if info != nil {
 			files = append(files, *info)
@@ -70,19 +50,20 @@ func (s *FileService) ListFiles(server *model.Server, path string) ([]FileInfo, 
 	return files, nil
 }
 
+var lsEntryPattern = regexp.MustCompile(`^(\S+)\s+\S+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+ (.+)$`)
+
 func parseLsLine(line, basePath string) *FileInfo {
-	fields := strings.Fields(line)
-	if len(fields) < 9 {
+	fields := lsEntryPattern.FindStringSubmatch(line)
+	if fields == nil {
 		return nil
 	}
 
-	mode := fields[0]
+	mode := fields[1]
 	if len(mode) < 10 {
 		return nil
 	}
 
-	// The name is the last field (works even with spaces in names)
-	name := fields[len(fields)-1]
+	name := fields[3]
 
 	// Skip . and ..
 	if name == "." || name == ".." {
@@ -92,30 +73,13 @@ func parseLsLine(line, basePath string) *FileInfo {
 	// Check if it's a directory or symlink
 	isDir := mode[0] == 'd' || mode[0] == 'l'
 
-	// For symlinks, find the -> and extract target
 	if mode[0] == 'l' {
-		arrowIdx := -1
-		for i, f := range fields {
-			if f == "->" {
-				arrowIdx = i
-				break
-			}
-		}
-		if arrowIdx > 0 {
-			// Name is from field after date/time (usually field 8) up to ->
-			// For ls -la format: mode, links, user, group, size, date, time, name, ->, target
-			name = fields[arrowIdx-1]
-			if arrowIdx+1 < len(fields) {
-				linkTarget := strings.Join(fields[arrowIdx+1:], " ")
-				name = name + " -> " + linkTarget
-			}
-		}
+		name, _, _ = strings.Cut(name, " -> ")
 	}
 
-	// Get size - for directories it shows block count
 	size := int64(0)
 	if !isDir {
-		size = parseInt64(fields[4])
+		size = parseInt64(fields[2])
 	}
 
 	path := basePath
@@ -139,114 +103,120 @@ func parseInt64(s string) int64 {
 	return n
 }
 
+func quoteRemotePath(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
 func (s *FileService) ReadFile(server *model.Server, path string, limit int64) (string, error) {
 	var cmd string
 	if limit > 0 {
-		cmd = fmt.Sprintf(`head -c %d "%s"`, limit, path)
+		cmd = fmt.Sprintf(`head -c %d -- %s`, limit, quoteRemotePath(path))
 	} else {
-		cmd = fmt.Sprintf(`cat "%s"`, path)
+		cmd = fmt.Sprintf(`cat -- %s`, quoteRemotePath(path))
 	}
 
 	return SSHSvc.ExecuteCommand(server, cmd, 30*time.Second)
 }
 
 func (s *FileService) WriteFile(server *model.Server, path, content string) error {
-	cmd := fmt.Sprintf(`cat > "%s" << 'EOFMARKER'
-%s
-EOFMARKER`, path, content)
+	return s.WriteFileFromReader(server, path, strings.NewReader(content))
+}
 
-	_, err := SSHSvc.ExecuteCommand(server, cmd, 30*time.Second)
-	return err
+func (s *FileService) WriteFileFromReader(server *model.Server, path string, content io.Reader) error {
+	client, err := SSHSvc.GetClient(server)
+	if err != nil {
+		return err
+	}
+	return writeRemoteFile(client, path, content, false)
 }
 
 func (s *FileService) DeleteFile(server *model.Server, path string) error {
-	cmd := fmt.Sprintf(`rm -rf "%s"`, path)
+	cmd := fmt.Sprintf(`rm -rf -- %s`, quoteRemotePath(path))
 	_, err := SSHSvc.ExecuteCommand(server, cmd, 10*time.Second)
 	return err
 }
 
 func (s *FileService) CreateDirectory(server *model.Server, path string) error {
-	cmd := fmt.Sprintf(`mkdir -p "%s"`, path)
+	cmd := fmt.Sprintf(`mkdir -p -- %s`, quoteRemotePath(path))
 	_, err := SSHSvc.ExecuteCommand(server, cmd, 10*time.Second)
 	return err
 }
 
 func (s *FileService) MoveFile(server *model.Server, src, dst string) error {
-	cmd := fmt.Sprintf(`mv "%s" "%s"`, src, dst)
+	cmd := fmt.Sprintf(`mv -- %s %s`, quoteRemotePath(src), quoteRemotePath(dst))
 	_, err := SSHSvc.ExecuteCommand(server, cmd, 10*time.Second)
 	return err
 }
 
 func (s *FileService) CopyFile(server *model.Server, src, dst string) error {
-	cmd := fmt.Sprintf(`cp -r "%s" "%s"`, src, dst)
+	cmd := fmt.Sprintf(`cp -r -- %s %s`, quoteRemotePath(src), quoteRemotePath(dst))
 	_, err := SSHSvc.ExecuteCommand(server, cmd, 10*time.Second)
 	return err
 }
 
-func (s *FileService) UploadFile(server *model.Server, remotePath string, data []byte) (string, error) {
-	client, err := s.getNewClient(server)
+func (s *FileService) UploadFile(server *model.Server, remotePath string, data io.Reader) (string, error) {
+	client, err := SSHSvc.NewConnectedClient(server)
 	if err != nil {
 		return "", err
 	}
 
-	actualPath, err := s.getUniqueFilePath(server, remotePath)
+	defer client.Close()
+
+	actualPath, err := s.getUniqueFilePath(client, remotePath)
 	if err != nil {
 		return "", err
 	}
 
-	session, err := client.NewSession()
-	if err != nil {
-		return "", fmt.Errorf("failed to create session: %w", err)
+	if err := writeRemoteFile(client, actualPath, data, true); err != nil {
+		return "", err
 	}
-	defer session.Close()
-
-	stdin, err := session.StdinPipe()
-	if err != nil {
-		return "", fmt.Errorf("failed to get stdin pipe: %w", err)
-	}
-
-	err = session.Start(fmt.Sprintf("cat > %q", actualPath))
-	if err != nil {
-		return "", fmt.Errorf("failed to start remote command: %w", err)
-	}
-
-	_, err = stdin.Write(data)
-	if err != nil {
-		stdin.Close()
-		session.Close()
-		return "", fmt.Errorf("failed to write data: %w", err)
-	}
-	stdin.Close()
-
-	err = session.Wait()
-	if err != nil {
-		return "", fmt.Errorf("remote command failed: %w", err)
-	}
-
 	return actualPath, nil
 }
 
-func (s *FileService) getUniqueFilePath(server *model.Server, path string) (string, error) {
+func writeRemoteFile(connection *sshPkg.Client, remotePath string, content io.Reader, exclusive bool) error {
+	client, err := connection.GetNativeClient()
+	if err != nil {
+		return err
+	}
+	session, err := client.NewSession()
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+
+	cmd := "cat > " + quoteRemotePath(remotePath)
+	if exclusive {
+		cmd = "set -C; " + cmd
+	}
+	session.Stdin = content
+	output, err := session.CombinedOutput(cmd)
+	if err != nil {
+		return fmt.Errorf("remote write failed: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
+func (s *FileService) getUniqueFilePath(client *sshPkg.Client, path string) (string, error) {
 	path = strings.ReplaceAll(path, "\\", "/")
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
 
-	checkCmd := fmt.Sprintf(`test -e "%s" && echo "exists" || echo "notexists"`, path)
-	output, err := SSHSvc.ExecuteCommand(server, checkCmd, 5*time.Second)
+	checkCmd := fmt.Sprintf(`(test -e %[1]s || test -L %[1]s) && echo exists || echo notexists`, quoteRemotePath(path))
+	result, err := client.Execute(checkCmd, 5*time.Second)
 	if err != nil {
+		return "", err
+	}
+
+	if result.Error != "" {
+		return "", fmt.Errorf("check remote filename: %s", result.Error)
+	}
+	if strings.TrimSpace(result.Output) == "notexists" {
 		return path, nil
 	}
 
-	if strings.TrimSpace(output) != "exists" {
-		return path, nil
-	}
-
-	dir := path
 	lastSlash := strings.LastIndex(path, "/")
-	if lastSlash > 0 {
-		dir = path[:lastSlash]
-	}
+	dir := path[:lastSlash]
 	baseName := path[lastSlash+1:]
 
 	ext := ""
@@ -258,45 +228,20 @@ func (s *FileService) getUniqueFilePath(server *model.Server, path string) (stri
 	for i := 1; i <= 100; i++ {
 		newName := fmt.Sprintf("%s(%d)%s", baseName, i, ext)
 		newPath := dir + "/" + newName
-		checkCmd := fmt.Sprintf(`test -e "%s" && echo "exists" || echo "notexists"`, newPath)
-		output, err := SSHSvc.ExecuteCommand(server, checkCmd, 5*time.Second)
+		checkCmd := fmt.Sprintf(`(test -e %[1]s || test -L %[1]s) && echo exists || echo notexists`, quoteRemotePath(newPath))
+		result, err := client.Execute(checkCmd, 5*time.Second)
 		if err != nil {
-			continue
+			return "", err
 		}
-		if strings.TrimSpace(output) != "exists" {
+		if result.Error != "" {
+			return "", fmt.Errorf("check remote filename: %s", result.Error)
+		}
+		if strings.TrimSpace(result.Output) == "notexists" {
 			return newPath, nil
 		}
 	}
 
 	return path, fmt.Errorf("cannot find unique filename")
-}
-
-func (s *FileService) getNewClient(server *model.Server) (*ssh.Client, error) {
-	sshClient := sshPkg.NewClient(server.IP, server.Port, server.Username, server.Password, server.SSHKey)
-	sshClient.JumpEnabled = server.JumpEnabled
-	sshClient.JumpHost = server.JumpIP
-	sshClient.JumpPort = server.JumpPort
-	sshClient.JumpUser = server.JumpUser
-	sshClient.JumpPassword = server.JumpPassword
-	sshClient.JumpKey = server.JumpKey
-	sshClient.ProxyEnabled = server.ProxyEnabled
-	sshClient.ProxyType = server.ProxyType
-	sshClient.ProxyHost = server.ProxyHost
-	sshClient.ProxyPort = server.ProxyPort
-
-	if server.JumpServerID > 0 {
-		chain, err := SSHSvc.BuildJumpChain(server)
-		if err != nil {
-			return nil, fmt.Errorf("failed to build jump chain: %w", err)
-		}
-		sshClient.JumpChain = chain
-		sshClient.JumpEnabled = true
-	}
-
-	if err := sshClient.Connect(); err != nil {
-		return nil, err
-	}
-	return sshClient.GetNativeClient()
 }
 
 func (s *FileService) DownloadFile(server *model.Server, remotePath string) ([]byte, error) {
@@ -305,7 +250,7 @@ func (s *FileService) DownloadFile(server *model.Server, remotePath string) ([]b
 		remotePath = "/" + remotePath
 	}
 
-	cmd := fmt.Sprintf(`base64 "%s"`, remotePath)
+	cmd := fmt.Sprintf(`base64 -- %s`, quoteRemotePath(remotePath))
 	output, err := SSHSvc.ExecuteCommand(server, cmd, 30*time.Second)
 	if err != nil {
 		return nil, err
@@ -318,8 +263,8 @@ func (s *FileService) DownloadFile(server *model.Server, remotePath string) ([]b
 	return data, nil
 }
 
-func (s *FileService) GetFileStat(server *model.Server, path string) (*FileInfo, error) {
-	cmd := fmt.Sprintf(`stat -c "%%s %%Y %%a" "%s"`, path)
+func (s *FileService) GetFileStat(server *model.Server, remotePath string) (*FileInfo, error) {
+	cmd := fmt.Sprintf(`stat -c "%%s %%Y %%a" -- %s`, quoteRemotePath(remotePath))
 	output, err := SSHSvc.ExecuteCommand(server, cmd, 5*time.Second)
 	if err != nil {
 		return nil, err
@@ -331,28 +276,23 @@ func (s *FileService) GetFileStat(server *model.Server, path string) (*FileInfo,
 	}
 
 	return &FileInfo{
-		Path: path,
-		Name: filepath.Base(path),
-		Size: parseInt64(fields[0]),
-		Mode: fields[2],
+		Path:    remotePath,
+		Name:    path.Base(remotePath),
+		Size:    parseInt64(fields[0]),
+		Mode:    fields[2],
+		ModTime: time.Unix(parseInt64(fields[1]), 0),
 	}, nil
 }
 
 func (s *FileService) SearchFiles(server *model.Server, path, pattern string) ([]string, error) {
-	cmd := fmt.Sprintf(`find "%s" -name "%s" 2>/dev/null`, path, pattern)
+	cmd := fmt.Sprintf(`find %s -name %s 2>/dev/null`, quoteRemotePath(path), quoteRemotePath(pattern))
 	output, err := SSHSvc.ExecuteCommand(server, cmd, 30*time.Second)
 	if err != nil {
 		return nil, err
 	}
 
-	lines := strings.Split(strings.TrimSpace(output), "\n")
-	var results []string
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line != "" {
-			results = append(results, line)
-		}
+	if output == "" {
+		return []string{}, nil
 	}
-
-	return results, nil
+	return strings.Split(strings.TrimSuffix(output, "\n"), "\n"), nil
 }

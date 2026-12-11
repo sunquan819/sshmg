@@ -30,8 +30,8 @@ func (c *Client) UploadFile(localPath, remotePath string) error {
 	}
 	defer localFile.Close()
 
-	remoteDir := remotePath[:strings.LastIndex(remotePath, "/")]
-	if remoteDir != "" {
+	if slash := strings.LastIndex(remotePath, "/"); slash > 0 {
+		remoteDir := remotePath[:slash]
 		if err := sftpClient.MkdirAll(remoteDir); err != nil {
 			fmt.Printf("Warning: failed to create remote directory: %v\n", err)
 		}
@@ -72,7 +72,7 @@ func (c *Client) DownloadFile(remotePath, localPath string) error {
 
 // DownloadToWriter 用 SFTP 流式读远程文件到任意 io.Writer(避免大文件爆内存)
 // 不需要落本地,直接给 HTTP response 写就行
-func (c *Client) DownloadToWriter(remotePath string, w io.Writer) error {
+func (c *Client) DownloadToWriter(remotePath string, w io.Writer, onReady func(int64)) error {
 	sftpClient, err := c.getSFTPClient()
 	if err != nil {
 		return err
@@ -85,7 +85,15 @@ func (c *Client) DownloadToWriter(remotePath string, w io.Writer) error {
 	}
 	defer remoteFile.Close()
 
-	_, err = io.Copy(w, remoteFile)
+	info, err := remoteFile.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("cannot download non-regular file: %s", remotePath)
+	}
+	onReady(info.Size())
+	_, err = io.CopyN(w, remoteFile, info.Size())
 	return err
 }
 

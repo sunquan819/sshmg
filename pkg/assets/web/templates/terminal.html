@@ -46,12 +46,14 @@ html { font-size: 12px; }
 function toggleTheme(){var d=document.documentElement;if(d.classList.contains('dark')){d.classList.remove('dark');localStorage.setItem('theme','light')}else{d.classList.add('dark');localStorage.setItem('theme','dark')}}
 </script>
     <script>tailwind.config = { darkMode: 'class' }</script>
+    <script defer src="/static/js/file-download.js"></script>
     <script defer src="/static/js/alpine.min.js"></script>
 </head>
-<body class="bg-gray-900 h-screen overflow-hidden text-sm" x-data="terminalApp()" x-init="init()">
+<body class="bg-gray-900 h-screen overflow-hidden text-sm" x-data="terminalApp()">
 <div class="h-full flex flex-col">
     <header class="bg-gray-800 text-white px-4 py-2 flex justify-between items-center border-b border-gray-700 relative">
         <div class="flex items-center space-x-4">
+            <a href="/" x-show="window === window.parent" class="text-sm text-gray-300 hover:text-white">← 返回首页</a>
             <h1 class="text-sm font-semibold">
                 <svg x-show="osType === 'windows'" class="w-4 h-4 text-blue-400" fill="currentColor" viewBox="0 0 24 24"><path d="M0 3.449L9.75 2.1v9.451H0V3.449zm10.949-1.651L24 0v11.4H10.949V1.798zm-10.949 12.9l9.75 1.35v9.503H0V14.699zm10.949 1.35l13.051.301v10.05l-13.051.3v-10.65z"/></svg>
                 <svg x-show="osType !== 'windows'" class="w-4 h-4 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01"></path></svg> Web 终端
@@ -65,9 +67,9 @@ function toggleTheme(){var d=document.documentElement;if(d.classList.contains('d
                 <template x-if="!downloadMode">
                     <div class="flex items-center space-x-2">
                         <div class="w-24 h-2 bg-gray-600 rounded overflow-hidden">
-                            <div id="uploadProgress" class="h-full bg-blue-500 transition-all duration-300" style="width: 0%"></div>
+                            <div class="h-full bg-blue-500 transition-all duration-300" :style="{ width: uploadProgress + '%' }"></div>
                         </div>
-                        <span id="uploadPercent" class="text-xs">0%</span>
+                        <span class="text-xs" x-text="uploadProgress + '%'"></span>
                     </div>
                 </template>
                 <template x-if="downloadMode">
@@ -78,7 +80,7 @@ function toggleTheme(){var d=document.documentElement;if(d.classList.contains('d
                 </template>
             </div>
             <a onclick="toggleTheme()" class="cursor-pointer text-gray-400 hover:text-white text-sm px-2">🌓</a>
-            <a :href="'/terminal-logs?token=' + token" class="text-gray-400 hover:text-white text-sm px-2">📋日志</a>
+            <a :href="'/terminal-logs?token=' + encodeURIComponent(token)" target="_blank" rel="noopener" class="text-gray-400 hover:text-white text-sm px-2">📋日志</a>
             <button @click="showNotes = false; showCommands = false; showSessionHistory = false" :class="!showNotes && !showCommands && !showSessionHistory ? 'text-blue-400' : 'text-gray-400'" class="text-gray-400 hover:text-white text-sm px-2">📁文件</button>
             <button @click="showNotes = true; showCommands = false; showSessionHistory = false; activePanel = 'notes'" :class="showNotes && activePanel === 'notes' ? 'text-blue-400' : 'text-gray-400'" class="text-gray-400 hover:text-white text-sm px-2">📝笔记</button>
             <button @click="showCommands = true; showNotes = false; showSessionHistory = false; activePanel = 'commands'" :class="showCommands && activePanel === 'commands' ? 'text-blue-400' : 'text-gray-400'" class="text-gray-400 hover:text-white text-sm px-2">⌨️命令</button>
@@ -663,11 +665,12 @@ function terminalApp() {
         },
         async init() {
             const params = new URLSearchParams(window.location.search);
-            this.token = params.get('token');
+            this.token = params.get('token') || localStorage.getItem('access_token');
             const serverId = params.get('serverId') || params.get('server');
             const containerId = params.get('containerId');
-            this.osType = params.get('osType') || 'linux';
-            if (!this.token) { this.showMessageCenter('缺少认证信息', 'error'); window.close(); return; }
+            const requestedOsType = params.get('osType');
+            this.osType = requestedOsType || 'linux';
+            if (!this.token) { this.showMessageCenter('缺少认证信息，请返回首页登录', 'error'); return; }
             
             await this.loadServers();
             await this.loadNotes();
@@ -688,9 +691,7 @@ function terminalApp() {
             if (serverId) {
                 const server = this.servers.find(s => s.id == serverId || s.id == parseInt(serverId));
                 if (server) {
-                    if (!this.osType && server.os_type) {
-                        this.osType = server.os_type;
-                    }
+                    this.osType = requestedOsType || server.os_type || 'linux';
                     this.currentServer = server;
                     if (containerId) {
                         await this.loadContainers(server);
@@ -703,6 +704,8 @@ function terminalApp() {
                     } else {
                         this.createTab(server);
                     }
+                } else {
+                    this.showMessageCenter('未找到指定的服务器', 'error');
                 }
             } else if (this.servers.length > 0) {
                 this.createTab(this.servers[0]);
@@ -727,11 +730,12 @@ function terminalApp() {
             this.activeTabId = tabId;
             
             this.$nextTick(() => {
-                this.initTerminalForTab(tabId);
                 if (container) {
                     this.connectContainerTerminalForTab(tabId);
                 } else if (server) {
                     this.connectTerminalForTab(tabId);
+                } else {
+                    this.initTerminalForTab(tabId);
                 }
             });
             
@@ -927,7 +931,7 @@ function terminalApp() {
             const initRows = tab.terminal.rows;
             
             const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-            const wsUrl = protocol + '//' + window.location.host + '/ws/terminal/' + tab.server.id + '?token=' + this.token;
+            const wsUrl = protocol + '//' + window.location.host + '/ws/terminal/' + tab.server.id + '?token=' + encodeURIComponent(this.token);
             tab.ws = new WebSocket(wsUrl);
             
             tab.ws.onopen = function() {
@@ -1111,7 +1115,7 @@ function terminalApp() {
             const initRows = tab.terminal.rows;
             
             const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-            const wsUrl = protocol + '//' + window.location.host + '/ws/container-terminal/' + tab.server.id + '/' + tab.container.id + '?token=' + this.token + '&cols=' + initCols + '&rows=' + initRows;
+            const wsUrl = protocol + '//' + window.location.host + '/ws/container-terminal/' + tab.server.id + '/' + tab.container.id + '?token=' + encodeURIComponent(this.token) + '&cols=' + initCols + '&rows=' + initRows;
             tab.ws = new WebSocket(wsUrl);
             
             tab.ws.onopen = function() {
@@ -1624,14 +1628,17 @@ function terminalApp() {
         async refreshAndSyncPath() {
             await this.loadFiles();
         },
-        async loadFiles() {
-            if (this.loadingFiles) return;
+        fileListRequestId: 0,
+        async loadFiles(requestedPath) {
             const tab = this.getActiveTab();
             if (!tab || !tab.server) return;
+            const requestId = ++this.fileListRequestId;
             this.loadingFiles = true;
             this.loading = true;
+            this.files = [];
+            this.selectedFile = null;
             const server = tab.server;
-            const path = this.pendingPath || tab.currentPath || '/';
+            const path = requestedPath || tab.currentPath || '/';
             try {
                 const encodedPath = encodeURIComponent(path);
                 let res;
@@ -1641,22 +1648,23 @@ function terminalApp() {
                     res = await fetch('/api/files/' + server.id + '?path=' + encodedPath, { headers: { 'Authorization': 'Bearer ' + this.token } });
                 }
                 const data = await res.json();
+                if (requestId !== this.fileListRequestId || tab.id !== this.activeTabId) return;
                 if (res.ok) {
-                    const tab = this.getActiveTab();
-                    if (tab && this.pendingPath) {
-                        tab.currentPath = this.pendingPath;
-                        this.pendingPath = null;
-                    }
+                    tab.currentPath = data.path || path;
                     this.files = (data.files || []).filter(f => f.name !== '.' && f.name !== '..');
-                    this.selectedFile = null;
-                } else if (data.error) {
-                    this.pendingPath = null;
-                    console.error('API error:', data.error);
-                    this.showMessage(data.error, 'error');
+                } else {
+                    this.showMessage(data.error || '加载文件失败', 'error');
                 }
-            } catch (e) { console.error('Failed to load files:', e); this.showMessage('加载文件失败', 'error'); }
-            this.loading = false;
-            this.loadingFiles = false;
+            } catch (e) {
+                if (requestId === this.fileListRequestId && tab.id === this.activeTabId) {
+                    this.showMessage('加载文件失败', 'error');
+                }
+            } finally {
+                if (requestId === this.fileListRequestId) {
+                    this.loading = false;
+                    this.loadingFiles = false;
+                }
+            }
         },
         goUp() {
             const tab = this.getActiveTab();
@@ -1665,14 +1673,12 @@ function terminalApp() {
             if (currentPath === '/') return;
             const parts = currentPath.split('/').filter(p => p);
             parts.pop();
-            tab.currentPath = '/' + parts.join('/') || '/';
-            this.loadFiles();
+            this.loadFiles('/' + parts.join('/'));
         },
         navigateToPath(path) {
             const tab = this.getActiveTab();
             if (!tab) return;
-            this.pendingPath = path || '/';
-            this.loadFiles();
+            this.loadFiles(path || '/');
         },
         selectFile(file) { this.selectedFile = file; },
         normalizePath(path) {
@@ -1692,17 +1698,7 @@ function terminalApp() {
             const tab = this.getActiveTab();
             if (!tab) return;
             if (file.is_dir || file.IsDir || file.isDirectory) {
-                // Extract original name if it's a symlink (remove " -> target")
-                let name = file.name;
-                const arrowIdx = name.indexOf(' -> ');
-                if (arrowIdx > 0) {
-                    name = name.substring(0, arrowIdx);
-                }
-                const currentPath = tab.currentPath || '/';
-                let newPath = currentPath === '/' ? '/' + name : currentPath + '/' + name;
-                this.pendingPath = this.normalizePath(newPath);
-                console.log('Navigating to:', this.pendingPath);
-                this.loadFiles();
+                this.loadFiles(this.normalizePath(file.path));
             } else {
                 this.viewFile(file);
             }
@@ -1929,15 +1925,14 @@ function terminalApp() {
             this.downloadMode = false;
             this.uploading = true;
             this.uploadProgress = 0;
-            document.getElementById('uploadProgress').style.width = '0%';
-            document.getElementById('uploadPercent').textContent = '0%';
             
             const formData = new FormData();
             formData.append('file', file);
-            formData.append('path', currentPath + '/' + file.name);
+            const isContainer = tab.type === 'container' && tab.container;
+            formData.append('path', isContainer ? currentPath : currentPath.replace(/\/$/, '') + '/' + file.name);
             
             const xhr = new XMLHttpRequest();
-            if (tab.type === 'container' && tab.container) {
+            if (isContainer) {
                 formData.append('server_id', tab.server.id);
                 xhr.open('POST', '/api/container-files/' + tab.container.id + '/upload');
             } else {
@@ -1949,18 +1944,18 @@ function terminalApp() {
                 if (e.lengthComputable) {
                     const percent = Math.round((e.loaded / e.total) * 100);
                     this.uploadProgress = percent;
-                    document.getElementById('uploadProgress').style.width = percent + '%';
-                    document.getElementById('uploadPercent').textContent = percent + '%';
                 }
             };
             
             xhr.onload = () => {
                 this.uploading = false;
-                if (xhr.status === 200) {
+                if (xhr.status >= 200 && xhr.status < 300) {
                     this.showMessageCenter('上传成功！', 'success');
                     this.loadFiles();
                 } else {
-                    this.showMessageCenter('上传失败', 'error');
+                    let detail = 'HTTP ' + xhr.status;
+                    try { detail = JSON.parse(xhr.responseText).error || detail; } catch (e) {}
+                    this.showMessageCenter('上传失败: ' + detail, 'error');
                 }
                 event.target.value = '';
             };
@@ -1974,7 +1969,7 @@ function terminalApp() {
             
             xhr.send(formData);
         },
-        downloadFile() {
+        async downloadFile() {
             const tab = this.getActiveTab();
             const file = this.selectedFile;
             if (!file) { this.showMessageCenter('请先选择要下载的文件', 'error'); return; }
@@ -1986,8 +1981,6 @@ function terminalApp() {
             this.uploadProgress = 0;
             this.showMessageCenter('正在下载: ' + file.name, 'success');
             
-            const self = this;
-            const token = localStorage.getItem('access_token');
             let url;
             if (tab.type === 'container' && tab.container) {
                 url = '/api/container-files/' + tab.container.id + '/download?server_id=' + tab.server.id + '&path=' + encodeURIComponent(file.path);
@@ -1995,30 +1988,15 @@ function terminalApp() {
                 url = `/api/files/${tab.server.id}/download?path=${encodeURIComponent(file.path)}`;
             }
             
-            fetch(url, { headers: { 'Authorization': 'Bearer ' + token } })
-                .then(function(response) {
-                    if (!response.ok) throw new Error('Download failed');
-                    return response.blob();
-                })
-                .then(function(blob) {
-                    const downloadUrl = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = downloadUrl;
-                    a.download = file.name;
-                    document.body.appendChild(a);
-                    a.click();
-                    document.body.removeChild(a);
-                    URL.revokeObjectURL(downloadUrl);
-                    
-                    self.uploading = false;
-                    self.downloadMode = false;
-                    self.showMessageCenter('下载完成！', 'success');
-                })
-                .catch(function(err) {
-                    self.showMessageCenter('下载失败: ' + err.message, 'error');
-                    self.uploading = false;
-                    self.downloadMode = false;
-                });
+            try {
+                await downloadManagedFile(url, this.token, file.name);
+                this.showMessageCenter('已提交浏览器保存', 'success');
+            } catch (err) {
+                this.showMessageCenter('下载失败: ' + err.message, 'error');
+            } finally {
+                this.uploading = false;
+                this.downloadMode = false;
+            }
         },
         async newFolder() {
             const tab = this.getActiveTab();

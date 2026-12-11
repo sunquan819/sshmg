@@ -1,11 +1,15 @@
 package ssh
 
 import (
+	"bufio"
+	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"log"
 	"net"
-	"strings"
+	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -38,7 +42,7 @@ type Client struct {
 	ProxyHost    string
 	ProxyPort    int
 	client       *ssh.Client
-	jumpClient   *ssh.Client
+	jumpClients  []*ssh.Client
 	mu           sync.RWMutex
 }
 
@@ -68,14 +72,9 @@ func (c *Client) Connect() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if c.client != nil {
-		c.client.Close()
-	}
-	if c.jumpClient != nil {
-		c.jumpClient.Close()
-	}
+	c.closeConnections()
 
-	if c.JumpEnabled && c.JumpHost != "" {
+	if c.JumpEnabled && (len(c.JumpChain) > 0 || c.JumpHost != "") {
 		return c.connectViaJump()
 	}
 
@@ -102,7 +101,7 @@ func (c *Client) connectDirect() error {
 		config.Auth = append(config.Auth, ssh.Password(c.Password))
 	}
 
-	addr := fmt.Sprintf("%s:%d", c.Host, c.Port)
+	addr := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 
 	var conn net.Conn
 	var err error
@@ -129,11 +128,8 @@ func (c *Client) connectDirect() error {
 	}
 
 	// SSH 握手整体加 timeout(底层 net.Conn 也要 deadline,否则协议层可能永久阻塞)
-	allConn := conn
-	if tcpConn, ok := allConn.(*net.TCPConn); ok {
-		tcpConn.SetDeadline(time.Now().Add(15 * time.Second))
-		defer tcpConn.SetDeadline(time.Time{}) // 清除 deadline,后续通信不受影响
-	}
+	conn.SetDeadline(time.Now().Add(15 * time.Second))
+	defer conn.SetDeadline(time.Time{})
 
 	client, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
 	if err != nil {
@@ -147,7 +143,7 @@ func (c *Client) connectDirect() error {
 }
 
 func (c *Client) dialViaProxy(addr string) (net.Conn, error) {
-	proxyAddr := fmt.Sprintf("%s:%d", c.ProxyHost, c.ProxyPort)
+	proxyAddr := net.JoinHostPort(c.ProxyHost, strconv.Itoa(c.ProxyPort))
 
 	switch c.ProxyType {
 	case "socks5":
@@ -169,6 +165,8 @@ func (c *Client) dialSocks5Proxy(proxyAddr, targetAddr string) (net.Conn, error)
 		tcpConn.SetKeepAlivePeriod(30 * time.Second)
 	}
 
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	defer conn.SetDeadline(time.Time{})
 	buf := []byte{5, 1, 0}
 	if _, err := conn.Write(buf); err != nil {
 		conn.Close()
@@ -176,7 +174,7 @@ func (c *Client) dialSocks5Proxy(proxyAddr, targetAddr string) (net.Conn, error)
 	}
 
 	resp := make([]byte, 2)
-	if _, err := conn.Read(resp); err != nil {
+	if _, err := io.ReadFull(conn, resp); err != nil {
 		conn.Close()
 		return nil, err
 	}
@@ -186,28 +184,59 @@ func (c *Client) dialSocks5Proxy(proxyAddr, targetAddr string) (net.Conn, error)
 		return nil, fmt.Errorf("socks5 auth failed")
 	}
 
-	req := []byte{5, 1, 0, 3}
-	host, port := parseAddr(targetAddr)
-	req = append(req, host...)
-	req = append(req, port...)
-
+	req, err := socks5ConnectRequest(targetAddr)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
 	if _, err := conn.Write(req); err != nil {
 		conn.Close()
 		return nil, err
 	}
 
-	resp = make([]byte, 10)
-	if _, err := conn.Read(resp); err != nil {
+	if err := readSocks5Reply(conn); err != nil {
 		conn.Close()
 		return nil, err
 	}
 
-	if resp[1] != 0 {
-		conn.Close()
-		return nil, fmt.Errorf("socks5 connect failed")
+	return conn, nil
+}
+
+func readSocks5Reply(r io.Reader) error {
+	var header [4]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
+		return err
+	}
+	if header[0] != 5 || header[1] != 0 {
+		return fmt.Errorf("SOCKS5 connect failed: reply code %d", header[1])
 	}
 
-	return conn, nil
+	var addressLen int64
+	switch header[3] {
+	case 1:
+		addressLen = net.IPv4len
+	case 4:
+		addressLen = net.IPv6len
+	case 3:
+		var length [1]byte
+		if _, err := io.ReadFull(r, length[:]); err != nil {
+			return err
+		}
+		addressLen = int64(length[0])
+	default:
+		return fmt.Errorf("invalid SOCKS5 address type %d", header[3])
+	}
+	_, err := io.CopyN(io.Discard, r, addressLen+2)
+	return err
+}
+
+type bufferedProxyConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (c *bufferedProxyConn) Read(p []byte) (int, error) {
+	return c.reader.Read(p)
 }
 
 func (c *Client) dialHttpProxy(proxyAddr, targetAddr string) (net.Conn, error) {
@@ -220,42 +249,52 @@ func (c *Client) dialHttpProxy(proxyAddr, targetAddr string) (net.Conn, error) {
 		tcpConn.SetKeepAlivePeriod(30 * time.Second)
 	}
 
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	defer conn.SetDeadline(time.Time{})
 	req := fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", targetAddr, targetAddr)
 	if _, err := conn.Write([]byte(req)); err != nil {
 		conn.Close()
 		return nil, err
 	}
 
-	buf := make([]byte, 1024)
-	n, err := conn.Read(buf)
+	reader := bufio.NewReader(conn)
+	response, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
 	if err != nil {
 		conn.Close()
 		return nil, err
 	}
 
-	resp := string(buf[:n])
-	if !strings.Contains(resp, "200") {
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		conn.Close()
-		return nil, fmt.Errorf("http proxy connect failed: %s", resp)
+		return nil, fmt.Errorf("HTTP proxy connect failed: %s", response.Status)
 	}
 
-	return conn, nil
+	return &bufferedProxyConn{Conn: conn, reader: reader}, nil
 }
 
-func parseAddr(addr string) ([]byte, []byte) {
+func socks5ConnectRequest(addr string) ([]byte, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return []byte{0}, []byte{0, 0}
+		return nil, err
+	}
+	portNum, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		return nil, err
 	}
 
-	portNum := 0
-	fmt.Sscanf(port, "%d", &portNum)
-
-	hostBytes := []byte{byte(len(host))}
-	hostBytes = append(hostBytes, []byte(host)...)
-	portBytes := []byte{byte(portNum >> 8), byte(portNum & 0xff)}
-
-	return hostBytes, portBytes
+	request := []byte{5, 1, 0}
+	ip := net.ParseIP(host)
+	switch {
+	case ip.To4() != nil:
+		request = append(append(request, 1), ip.To4()...)
+	case ip != nil:
+		request = append(append(request, 4), ip.To16()...)
+	case len(host) > 0 && len(host) <= 255:
+		request = append(append(request, 3, byte(len(host))), host...)
+	default:
+		return nil, fmt.Errorf("invalid SOCKS5 target host")
+	}
+	return binary.BigEndian.AppendUint16(request, uint16(portNum)), nil
 }
 
 func (c *Client) connectViaJump() error {
@@ -282,7 +321,14 @@ func (c *Client) connectViaJump() error {
 	log.Printf("[SSH] 连接 %d 级跳板机", len(jumpServers))
 
 	var currentClient *ssh.Client
-	var err error
+	var transport net.Conn
+	defer func() {
+		if c.client == nil {
+			c.closeConnections()
+		} else {
+			transport.SetDeadline(time.Time{})
+		}
+	}()
 
 	for i, jump := range jumpServers {
 		log.Printf("[SSH] 跳板机 %d: %s:%d", i+1, jump.Host, jump.Port)
@@ -306,48 +352,45 @@ func (c *Client) connectViaJump() error {
 			jumpConfig.Auth = append(jumpConfig.Auth, ssh.Password(jump.Password))
 		}
 
-		jumpAddr := fmt.Sprintf("%s:%d", jump.Host, jump.Port)
+		jumpAddr := net.JoinHostPort(jump.Host, strconv.Itoa(jump.Port))
 
+		var conn net.Conn
+		var err error
 		if currentClient == nil {
-			var tcpConn net.Conn
-			tcpConn, err = net.DialTimeout("tcp", jumpAddr, 10*time.Second)
+			if c.ProxyEnabled && c.ProxyHost != "" {
+				conn, err = c.dialViaProxy(jumpAddr)
+			} else {
+				conn, err = net.DialTimeout("tcp", jumpAddr, 10*time.Second)
+			}
 			if err != nil {
 				return fmt.Errorf("failed to connect to jump server %s: %w", jump.Host, err)
 			}
-			if tc, ok := tcpConn.(*net.TCPConn); ok {
+			transport = conn
+			if tc, ok := conn.(*net.TCPConn); ok {
 				tc.SetKeepAlive(true)
 				tc.SetKeepAlivePeriod(30 * time.Second)
 			}
-			sshConn, chans, reqs, err := ssh.NewClientConn(tcpConn, jumpAddr, jumpConfig)
-			if err != nil {
-				tcpConn.Close()
-				return fmt.Errorf("failed to establish SSH connection to jump server %s: %w", jump.Host, err)
-			}
-			currentClient = ssh.NewClient(sshConn, chans, reqs)
 		} else {
-			var conn net.Conn
-			conn, err = currentClient.Dial("tcp", jumpAddr)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			conn, err = currentClient.DialContext(ctx, "tcp", jumpAddr)
+			cancel()
 			if err != nil {
 				return fmt.Errorf("failed to dial jump server %s via previous jump: %w", jump.Host, err)
 			}
-
-			var sshConn ssh.Conn
-			sshConn, _, _, err = ssh.NewClientConn(conn, jumpAddr, jumpConfig)
-			if err != nil {
-				return fmt.Errorf("failed to establish SSH connection to jump server %s: %w", jump.Host, err)
-			}
-			currentClient = ssh.NewClient(sshConn, nil, nil)
 		}
+		transport.SetDeadline(time.Now().Add(15 * time.Second))
+		sshConn, chans, reqs, err := ssh.NewClientConn(conn, jumpAddr, jumpConfig)
+		if err != nil {
+			return fmt.Errorf("failed to establish SSH connection to jump server %s: %w", jump.Host, err)
+		}
+		transport.SetDeadline(time.Time{})
+		currentClient = ssh.NewClient(sshConn, chans, reqs)
+		c.jumpClients = append(c.jumpClients, currentClient)
 	}
-
-	if c.jumpClient != nil {
-		c.jumpClient.Close()
-	}
-	c.jumpClient = currentClient
 
 	log.Printf("[SSH] 跳板机连接完成，准备连接目标服务器: %s:%d", c.Host, c.Port)
 
-	targetAddr := fmt.Sprintf("%s:%d", c.Host, c.Port)
+	targetAddr := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 
 	targetConfig := &ssh.ClientConfig{
 		User: c.Username,
@@ -368,11 +411,14 @@ func (c *Client) connectViaJump() error {
 		targetConfig.Auth = append(targetConfig.Auth, ssh.Password(c.Password))
 	}
 
-	conn, err := currentClient.Dial("tcp", targetAddr)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	conn, err := currentClient.DialContext(ctx, "tcp", targetAddr)
+	cancel()
 	if err != nil {
 		return fmt.Errorf("failed to connect to target via jump: %w", err)
 	}
 
+	transport.SetDeadline(time.Now().Add(15 * time.Second))
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, targetAddr, targetConfig)
 	if err != nil {
 		return fmt.Errorf("failed to establish SSH connection via jump: %w", err)
@@ -385,18 +431,20 @@ func (c *Client) connectViaJump() error {
 func (c *Client) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.closeConnections()
+}
 
-	if c.jumpClient != nil {
-		c.jumpClient.Close()
-		c.jumpClient = nil
-	}
-
+func (c *Client) closeConnections() error {
+	var err error
 	if c.client != nil {
-		err := c.client.Close()
+		err = c.client.Close()
 		c.client = nil
-		return err
 	}
-	return nil
+	for i := len(c.jumpClients) - 1; i >= 0; i-- {
+		c.jumpClients[i].Close()
+	}
+	c.jumpClients = nil
+	return err
 }
 
 func (c *Client) GetNativeClient() (*ssh.Client, error) {
@@ -423,21 +471,60 @@ func (c *Client) Execute(cmd string, timeout time.Duration) (*SessionResult, err
 		return nil, fmt.Errorf("not connected")
 	}
 
+	if timeout <= 0 {
+		return executeOnClient(context.Background(), client, cmd, nil)
+	}
+
+	type outcome struct {
+		result *SessionResult
+		err    error
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	ready := make(chan *ssh.Session)
+	finished := make(chan outcome, 1)
+	go func() {
+		result, err := executeOnClient(ctx, client, cmd, ready)
+		finished <- outcome{result: result, err: err}
+	}()
+	var session *ssh.Session
+	select {
+	case result := <-finished:
+		return result.result, result.err
+	case session = <-ready:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("opening SSH session timed out: %w", ctx.Err())
+	}
+	select {
+	case result := <-finished:
+		return result.result, result.err
+	case <-ctx.Done():
+		go session.Close()
+		return &SessionResult{ExitCode: -1, Error: fmt.Sprintf("SSH command timed out after %s", timeout)}, nil
+	}
+}
+
+func executeOnClient(ctx context.Context, client *ssh.Client, cmd string, ready chan<- *ssh.Session) (*SessionResult, error) {
 	session, err := client.NewSession()
 	if err != nil {
+		if _, rejected := err.(*ssh.OpenChannelError); rejected {
+			return &SessionResult{ExitCode: -1, Error: err.Error()}, nil
+		}
 		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
 	defer session.Close()
-
-	if timeout > 0 {
-		session.Setenv("LC_TIMEOUT", fmt.Sprintf("%d", int(timeout.Seconds())))
+	if ready != nil {
+		select {
+		case ready <- session:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
+	return collectSessionResult(session.CombinedOutput(cmd)), nil
+}
 
-	output, err := session.CombinedOutput(cmd)
-	result := &SessionResult{
-		Output: string(output),
-	}
-
+func collectSessionResult(output []byte, err error) *SessionResult {
+	result := &SessionResult{Output: string(output)}
 	if err != nil {
 		if exitErr, ok := err.(*ssh.ExitError); ok {
 			result.ExitCode = exitErr.ExitStatus()
@@ -448,7 +535,7 @@ func (c *Client) Execute(cmd string, timeout time.Duration) (*SessionResult, err
 		}
 	}
 
-	return result, nil
+	return result
 }
 
 func (c *Client) StartShell() (*ssh.Session, io.ReadWriteCloser, error) {

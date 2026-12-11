@@ -53,13 +53,15 @@ window.addEventListener('storage',function(e){if(e.key==='theme'){var v=e.newVal
         .drop-zone { border: 2px dashed #3b82f6; background: rgba(59,130,246,0.1); }
         .drop-zone.dragover { border-color: #10b981; background: rgba(16,185,129,0.2); }
     </style>
+    <script src="/static/js/file-download.js" defer></script>
     <script src="/static/js/alpine.min.js" defer></script>
 
 </head>
-<body class="bg-gray-100 dark:bg-gray-900 min-h-screen text-gray-900 dark:text-white" x-data="filesApp()" x-init="init()">
+<body class="bg-gray-100 dark:bg-gray-900 min-h-screen text-gray-900 dark:text-white" x-data="filesApp()">
     <div class="min-h-screen flex flex-col">
         <header class="bg-white dark:bg-gray-800 px-4 py-3 flex justify-between items-center border-b border-gray-200 dark:border-gray-700">
             <div class="flex items-center space-x-4">
+                <a href="/" x-show="window === window.parent" class="text-sm text-blue-600 dark:text-blue-200">← 返回首页</a>
                 <h1 class="text-xl font-semibold">📁 文件管理</h1>
             </div>
             <div class="flex items-center space-x-2">
@@ -184,7 +186,7 @@ window.addEventListener('storage',function(e){if(e.key==='theme'){var v=e.newVal
                     <label class="block text-sm text-gray-400 mb-1">选择文件</label>
                     <input type="file" id="uploadFileInput" multiple class="w-full text-sm text-gray-400">
                 </div>
-                <div x-show="uploadProgress > 0" class="mt-2">
+                <div x-show="uploading" class="mt-2">
                     <div class="w-full bg-gray-700 rounded h-2">
                         <div class="bg-green-600 h-2 rounded" :style="'width: ' + uploadProgress + '%'"></div>
                     </div>
@@ -193,7 +195,7 @@ window.addEventListener('storage',function(e){if(e.key==='theme'){var v=e.newVal
             </div>
             <div class="flex justify-end space-x-3 mt-6">
                 <button @click="showUploadModal = false" class="px-4 py-2 bg-gray-700 rounded hover:bg-gray-600 text-white">取消</button>
-                <button @click="uploadFiles()" class="px-4 py-2 bg-green-600 rounded hover:bg-green-700 text-white">上传</button>
+                <button @click="uploadFiles()" :disabled="uploading" class="px-4 py-2 bg-green-600 rounded hover:bg-green-700 text-white">上传</button>
             </div>
         </div>
     </div>
@@ -245,12 +247,14 @@ function filesApp() {
         files: [],
         directories: [],
         selectedFiles: [],
+        fileListRequestId: 0,
         loading: false,
         dragover: false,
         showUploadModal: false,
         showNewFolderModal: false,
         showRenameModal: false,
         uploadTargetPath: '/',
+        uploading: false,
         uploadProgress: 0,
         uploadStatus: '',
         newFolderName: '',
@@ -260,19 +264,13 @@ function filesApp() {
         message: '',
         messageType: 'success',
 
-            init() {
-                var _t = localStorage.getItem('access_token');
-                if (!_t) { window.location.href = '/login'; return; }
-                try { var _p = JSON.parse(atob(_t.split('.')[1])); if (_p.exp * 1000 < Date.now()) { localStorage.removeItem('access_token'); window.location.href = '/login'; return; } } catch(e) {}
-                const params = new URLSearchParams(window.location.search);
-                this.token = params.get('token');
-                if (!this.token) {
-                    this.token = localStorage.getItem('access_token');
-                }
-                if (!this.token) {
-                    window.location.href = '/login';
-                    return;
-                }
+        init() {
+            const params = new URLSearchParams(window.location.search);
+            this.token = params.get('token') || localStorage.getItem('access_token');
+            if (!this.token) {
+                window.location.href = '/login';
+                return;
+            }
             this.loadFiles();
             this.loadDirectories();
         },
@@ -281,12 +279,14 @@ function filesApp() {
         logout() { localStorage.removeItem('access_token'); window.location.href = '/login'; },
 
         async loadFiles() {
+            const requestId = ++this.fileListRequestId;
             this.loading = true;
             try {
                 const res = await fetch('/api/local-files?path=' + encodeURIComponent(this.currentPath), {
                     headers: { 'Authorization': 'Bearer ' + this.getToken() }
                 });
                 const data = await res.json();
+                if (requestId !== this.fileListRequestId) return;
                 if (res.ok) {
                     this.files = data.files || [];
                     this.currentPath = data.path || '/';
@@ -294,9 +294,10 @@ function filesApp() {
                     this.showToast(data.error || '加载失败', 'error');
                 }
             } catch (e) {
-                this.showToast('加载失败', 'error');
+                if (requestId === this.fileListRequestId) this.showToast('加载失败', 'error');
+            } finally {
+                if (requestId === this.fileListRequestId) this.loading = false;
             }
-            this.loading = false;
         },
 
         async loadDirectories() {
@@ -399,22 +400,31 @@ function filesApp() {
 
         async uploadFiles() {
             const fileInput = document.getElementById('uploadFileInput');
-            const files = fileInput.files;
-            if (!files || files.length === 0) {
+            if (!fileInput.files.length) {
                 this.showToast('请选择文件', 'error');
                 return;
             }
 
+            await this.uploadBatch(Array.from(fileInput.files), this.uploadTargetPath);
+            fileInput.value = '';
+            this.showUploadModal = false;
+        },
+
+        handleDrop(event) {
+            this.dragover = false;
+            return this.uploadBatch(Array.from(event.dataTransfer.files), this.currentPath);
+        },
+
+        async uploadBatch(files, path) {
+            if (this.uploading || !files.length) return;
+            this.uploading = true;
             this.uploadProgress = 0;
-            this.uploadStatus = '准备上传...';
-            let uploaded = 0;
-
-            for (let i = 0; i < files.length; i++) {
-                this.uploadStatus = '上传 ' + (i + 1) + '/' + files.length + ': ' + files[i].name;
-
+            const failures = [];
+            for (const [index, file] of files.entries()) {
+                this.uploadStatus = '上传 ' + (index + 1) + '/' + files.length + ': ' + file.name;
                 const formData = new FormData();
-                formData.append('file', files[i]);
-                formData.append('path', this.uploadTargetPath);
+                formData.append('file', file);
+                formData.append('path', path);
 
                 try {
                     const res = await fetch('/api/local-files/upload', {
@@ -422,71 +432,44 @@ function filesApp() {
                         headers: { 'Authorization': 'Bearer ' + this.getToken() },
                         body: formData
                     });
-                    if (res.ok) {
-                        uploaded++;
+                    if (!res.ok) {
+                        const data = await res.json().catch(() => ({}));
+                        throw new Error(data.error || 'HTTP ' + res.status);
                     }
-                } catch (e) {}
-
-                this.uploadProgress = Math.round(((i + 1) / files.length) * 100);
-            }
-
-            this.uploadStatus = '完成: 上传 ' + uploaded + '/' + files.length;
-            if (uploaded === files.length) {
-                this.showToast('上传成功', 'success');
-            } else {
-                this.showToast('部分文件上传失败', 'error');
-            }
-
-            fileInput.value = '';
-            this.showUploadModal = false;
-            this.uploadProgress = 0;
-            this.loadFiles();
-        },
-
-        handleDrop(event) {
-            this.dragover = false;
-            const files = event.dataTransfer.files;
-            if (!files || files.length === 0) return;
-
-            this.uploadTargetPath = this.currentPath;
-            const formData = new FormData();
-            formData.append('path', this.uploadTargetPath);
-
-            let uploadedCount = 0;
-            for (let i = 0; i < files.length; i++) {
-                formData.append('file', files[i]);
-            }
-
-            this.showToast('正在上传...', 'success');
-            fetch('/api/local-files/upload', {
-                method: 'POST',
-                headers: { 'Authorization': 'Bearer ' + this.getToken() },
-                body: formData
-            }).then(res => res.json()).then(data => {
-                this.showToast('上传完成', 'success');
-                this.loadFiles();
-            }).catch(e => {
-                this.showToast('上传失败', 'error');
-            });
-        },
-
-        downloadFile(file) {
-            const url = '/api/local-files/download?path=' + encodeURIComponent(file.path) + '&token=' + this.getToken();
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = file.name;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-        },
-
-        downloadSelected() {
-            this.selectedFiles.forEach(path => {
-                const file = this.files.find(f => f.path === path);
-                if (file && !file.is_dir) {
-                    this.downloadFile(file);
+                } catch (err) {
+                    failures.push(file.name + '：' + err.message);
                 }
-            });
+
+                this.uploadProgress = Math.round((index + 1) / files.length * 100);
+            }
+
+            this.uploading = false;
+            this.uploadProgress = 0;
+            const uploaded = files.length - failures.length;
+            if (failures.length) {
+                this.showToast('已上传 ' + uploaded + '/' + files.length + '：' + failures.join('；'), 'error');
+            } else {
+                this.showToast('已上传 ' + uploaded + ' 个文件', 'success');
+            }
+            if (uploaded) {
+                this.loadFiles();
+                this.loadDirectories();
+            }
+        },
+
+        async downloadFile(file) {
+            if (file.is_dir) return;
+            const url = '/api/local-files/download?path=' + encodeURIComponent(file.path);
+            try {
+                await downloadManagedFile(url, this.getToken(), file.name);
+            } catch (err) {
+                this.showToast('下载失败：' + err.message, 'error');
+            }
+        },
+
+        async downloadSelected() {
+            const files = this.files.filter(file => !file.is_dir && this.selectedFiles.includes(file.path));
+            for (const file of files) await this.downloadFile(file);
         },
 
         async deleteFile(file) {

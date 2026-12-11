@@ -2,14 +2,14 @@ package handler
 
 import (
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
-	"path/filepath"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,14 +36,14 @@ var upgrader = websocket.Upgrader{
 }
 
 type TerminalSession struct {
-	WS       *websocket.Conn
-	Stdin    io.WriteCloser
-	Stdout   io.Reader
-	Stderr   io.Reader
-	Server   *model.Server
-	Session  *ssh.Session
-	SSHClose func() // 关闭底层 SSH 客户端和 session 的回调(由 Connect 时设置)
-	mu       sync.Mutex
+	WS        *websocket.Conn
+	Stdin     io.WriteCloser
+	Stdout    io.Reader
+	Stderr    io.Reader
+	Server    *model.Server
+	Session   *ssh.Session
+	SSHClose  func() // 关闭底层 SSH 客户端和 session 的回调(由 Connect 时设置)
+	mu        sync.Mutex
 	closeOnce sync.Once
 }
 
@@ -139,6 +139,13 @@ func (h *TerminalHandler) Connect(c *gin.Context) {
 	log.Printf("[Terminal] got SSH session, requesting PTY...")
 
 	// 设置 PTY
+	transferred := false
+	defer func() {
+		if !transferred {
+			session.Close()
+		}
+	}()
+
 	if err := session.RequestPty("xterm-256color", cols, rows, ssh.TerminalModes{
 		ssh.ECHO:          1,
 		ssh.TTY_OP_ISPEED: 14400,
@@ -219,7 +226,7 @@ func (h *TerminalHandler) Connect(c *gin.Context) {
 	// 启动读取 WebSocket 输入的 goroutine
 	go h.handleWSRead(terminalSession, sessionID)
 
-	c.JSON(http.StatusOK, gin.H{"session_id": sessionID})
+	transferred = true
 }
 
 func (h *TerminalHandler) handleSSHOutput(session *TerminalSession, sessionID string) {
@@ -230,39 +237,37 @@ func (h *TerminalHandler) handleSSHOutput(session *TerminalSession, sessionID st
 		sessionMu.Unlock()
 	}()
 
-	buf := make([]byte, 1024)
+	buf := make([]byte, 32*1024)
 	for {
 		n, err := session.Stdout.Read(buf)
-		if err != nil {
-			log.Printf("SSH stdout error: %v", err)
-			return
-		}
 		if n > 0 {
 			session.mu.Lock()
-			session.WS.WriteMessage(websocket.BinaryMessage, buf[:n])
+			writeErr := session.WS.WriteMessage(websocket.BinaryMessage, buf[:n])
 			session.mu.Unlock()
+			if writeErr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
 		}
 	}
 }
 
 func (h *TerminalHandler) handleSSHErr(session *TerminalSession, sessionID string) {
-	defer func() {
-		session.Close()
-		sessionMu.Lock()
-		delete(terminalSessions, sessionID)
-		sessionMu.Unlock()
-	}()
-
-	buf := make([]byte, 1024)
+	buf := make([]byte, 32*1024)
 	for {
 		n, err := session.Stderr.Read(buf)
-		if err != nil {
-			return
-		}
 		if n > 0 {
 			session.mu.Lock()
-			session.WS.WriteMessage(websocket.BinaryMessage, buf[:n])
+			writeErr := session.WS.WriteMessage(websocket.BinaryMessage, buf[:n])
 			session.mu.Unlock()
+			if writeErr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
 		}
 	}
 }
@@ -566,6 +571,13 @@ func (h *TerminalHandler) ConnectContainerTerminal(c *gin.Context) {
 		return
 	}
 
+	transferred := false
+	defer func() {
+		if !transferred {
+			session.Close()
+		}
+	}()
+
 	if err := session.RequestPty("xterm-256color", cols, rows, ssh.TerminalModes{
 		ssh.ECHO:          1,
 		ssh.TTY_OP_ISPEED: 14400,
@@ -597,7 +609,7 @@ func (h *TerminalHandler) ConnectContainerTerminal(c *gin.Context) {
 		return
 	}
 
-	cmd := "docker exec -it " + containerID + " sh"
+	cmd := "docker exec -it -- " + shellQuote(containerID) + " sh"
 	if err := session.Start(cmd); err != nil {
 		conn.WriteMessage(websocket.TextMessage, []byte("启动容器终端失败: "+err.Error()+"\r\n"))
 		conn.Close()
@@ -627,7 +639,7 @@ func (h *TerminalHandler) ConnectContainerTerminal(c *gin.Context) {
 	go h.handleContainerSSHErr(terminalSession, sessionID)
 	go h.handleContainerWSRead(terminalSession, sessionID)
 
-	c.JSON(http.StatusOK, gin.H{"session_id": sessionID})
+	transferred = true
 }
 
 func (h *TerminalHandler) handleContainerSSHOutput(session *ContainerTerminalSession, sessionID string) {
@@ -638,38 +650,37 @@ func (h *TerminalHandler) handleContainerSSHOutput(session *ContainerTerminalSes
 		containerSessionMu.Unlock()
 	}()
 
-	buf := make([]byte, 1024)
+	buf := make([]byte, 32*1024)
 	for {
 		n, err := session.Stdout.Read(buf)
-		if err != nil {
-			return
-		}
 		if n > 0 {
 			session.mu.Lock()
-			session.WS.WriteMessage(websocket.BinaryMessage, buf[:n])
+			writeErr := session.WS.WriteMessage(websocket.BinaryMessage, buf[:n])
 			session.mu.Unlock()
+			if writeErr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
 		}
 	}
 }
 
 func (h *TerminalHandler) handleContainerSSHErr(session *ContainerTerminalSession, sessionID string) {
-	defer func() {
-		session.Close()
-		containerSessionMu.Lock()
-		delete(containerTerminalSessions, sessionID)
-		containerSessionMu.Unlock()
-	}()
-
-	buf := make([]byte, 1024)
+	buf := make([]byte, 32*1024)
 	for {
 		n, err := session.Stderr.Read(buf)
-		if err != nil {
-			return
-		}
 		if n > 0 {
 			session.mu.Lock()
-			session.WS.WriteMessage(websocket.BinaryMessage, buf[:n])
+			writeErr := session.WS.WriteMessage(websocket.BinaryMessage, buf[:n])
 			session.mu.Unlock()
+			if writeErr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
 		}
 	}
 }
@@ -733,7 +744,7 @@ func (h *TerminalHandler) ListContainerFiles(c *gin.Context) {
 		return
 	}
 
-	cmd := fmt.Sprintf("docker exec %s ls -la '%s'", containerID, path)
+	cmd := "docker exec -- " + shellQuote(containerID) + " env LC_ALL=C ls -la -- " + shellQuote(path)
 	output, err := service.SSHSvc.ExecuteCommand(&server, cmd, 15*time.Second)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to list files: " + err.Error()})
@@ -797,7 +808,7 @@ func (h *TerminalHandler) ReadContainerFile(c *gin.Context) {
 		return
 	}
 
-	cmd := fmt.Sprintf("docker exec %s sh -c 'cat %s'", containerID, path)
+	cmd := "docker exec -- " + shellQuote(containerID) + " cat -- " + shellQuote(path)
 	output, err := service.SSHSvc.ExecuteCommand(&server, cmd, 30*time.Second)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read file: " + err.Error()})
@@ -837,23 +848,10 @@ func (h *TerminalHandler) WriteContainerFile(c *gin.Context) {
 		return
 	}
 
-	tmpPath := "/tmp/upload_" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	cmd := fmt.Sprintf("echo '%s' > %s", req.Content, tmpPath)
-	_, err = service.SSHSvc.ExecuteCommand(&server, cmd, 30*time.Second)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to write temp file: " + err.Error()})
+	if err := copyFileToContainer(&server, containerID, path, strings.NewReader(req.Content)); err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
 	}
-
-	cmd = fmt.Sprintf("docker cp %s %s:%s", tmpPath, containerID, path)
-	_, err = service.SSHSvc.ExecuteCommand(&server, cmd, 60*time.Second)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to copy file to container: " + err.Error()})
-		return
-	}
-
-	cmd = fmt.Sprintf("rm %s", tmpPath)
-	service.SSHSvc.ExecuteCommand(&server, cmd, 10*time.Second)
 
 	c.JSON(http.StatusOK, gin.H{"message": "File saved successfully"})
 }
@@ -861,9 +859,9 @@ func (h *TerminalHandler) WriteContainerFile(c *gin.Context) {
 func (h *TerminalHandler) UploadContainerFile(c *gin.Context) {
 	serverID := c.PostForm("server_id")
 	containerID := c.Param("containerId")
-	path := c.PostForm("path")
+	directory := c.PostForm("path")
 
-	if serverID == "" || containerID == "" || path == "" {
+	if serverID == "" || containerID == "" || directory == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "server_id, container_id and path are required"})
 		return
 	}
@@ -887,61 +885,54 @@ func (h *TerminalHandler) UploadContainerFile(c *gin.Context) {
 	}
 	defer file.Close()
 
-	content, err := io.ReadAll(file)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read file"})
+	if err := copyFileToContainer(&server, containerID, path.Join(directory, header.Filename), file); err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
 	}
-
-	remoteTmpPath := "/tmp/upload_" + strconv.FormatInt(time.Now().UnixNano(), 10)
-
-	chunkSize := 1024 * 50 // 50KB chunks to reduce load through jump server
-	for i := 0; i < len(content); i += chunkSize {
-		end := i + chunkSize
-		if end > len(content) {
-			end = len(content)
-		}
-		chunk := content[i:end]
-		base64Chunk := base64.StdEncoding.EncodeToString(chunk)
-
-		appendOp := ">>"
-		if i == 0 {
-			appendOp = ">"
-		}
-		cmd := fmt.Sprintf("echo '%s' | base64 -d %s %s", base64Chunk, appendOp, remoteTmpPath)
-		_, err = service.SSHSvc.ExecuteCommand(&server, cmd, 60*time.Second)
-		if err != nil {
-			log.Printf("Upload chunk error: %v", err)
-			service.SSHSvc.ExecuteCommand(&server, "rm -f "+remoteTmpPath, 10*time.Second)
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to write temp file on remote: " + err.Error()})
-			return
-		}
-	}
-
-	targetPath := path
-	if !strings.HasSuffix(targetPath, "/") {
-		targetPath = targetPath + "/"
-	}
-
-	cmd := fmt.Sprintf("docker cp %s %s:%s", remoteTmpPath, containerID, targetPath+header.Filename)
-	_, err = service.SSHSvc.ExecuteCommand(&server, cmd, 300*time.Second)
-	if err != nil {
-		log.Printf("Docker cp error: %v", err)
-		service.SSHSvc.ExecuteCommand(&server, "rm "+remoteTmpPath, 10*time.Second)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to copy to container: " + err.Error()})
-		return
-	}
-
-	service.SSHSvc.ExecuteCommand(&server, "rm "+remoteTmpPath, 10*time.Second)
 	c.JSON(http.StatusOK, gin.H{"message": "File uploaded successfully", "filename": header.Filename})
+}
+
+func copyFileToContainer(server *model.Server, containerID, destination string, content io.Reader) error {
+	remoteDir, err := createContainerTransferDir(server)
+	if err != nil {
+		return err
+	}
+	defer removeContainerTransferDir(server, remoteDir)
+	remoteFile := remoteDir + "/file"
+	if err := service.FileSvc.WriteFileFromReader(server, remoteFile, content); err != nil {
+		return err
+	}
+	cmd := "docker cp -- " + shellQuote(remoteFile) + " " + shellQuote(containerID+":"+destination)
+	if output, err := service.SSHSvc.ExecuteCommand(server, cmd, 5*time.Minute); err != nil {
+		return fmt.Errorf("copy to container: %w: %s", err, strings.TrimSpace(output))
+	}
+	return nil
+}
+
+func createContainerTransferDir(server *model.Server) (string, error) {
+	output, err := service.SSHSvc.ExecuteCommand(server, "mktemp -d /tmp/deploy-manager.XXXXXXXXXX", 10*time.Second)
+	if err != nil {
+		return "", fmt.Errorf("create remote staging directory: %w: %s", err, strings.TrimSpace(output))
+	}
+	dir := strings.TrimSpace(output)
+	if !strings.HasPrefix(dir, "/tmp/deploy-manager.") || path.Dir(dir) != "/tmp" || strings.ContainsAny(dir, "\r\n") {
+		return "", fmt.Errorf("invalid remote staging directory")
+	}
+	return dir, nil
+}
+
+func removeContainerTransferDir(server *model.Server, dir string) {
+	if _, err := service.SSHSvc.ExecuteCommand(server, "rm -rf -- "+shellQuote(dir), 10*time.Second); err != nil {
+		log.Printf("Remove remote staging directory %s: %v", dir, err)
+	}
 }
 
 func (h *TerminalHandler) DownloadContainerFile(c *gin.Context) {
 	serverID := c.Query("server_id")
 	containerID := c.Param("containerId")
-	path := c.Query("path")
+	remotePath := c.Query("path")
 
-	if serverID == "" || containerID == "" || path == "" {
+	if serverID == "" || containerID == "" || remotePath == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "server_id, container_id and path are required"})
 		return
 	}
@@ -958,27 +949,27 @@ func (h *TerminalHandler) DownloadContainerFile(c *gin.Context) {
 		return
 	}
 
-	downloadTmpPath := "/tmp/download_" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	filename := filepath.Base(path)
-
-	cmd := fmt.Sprintf("docker cp %s:%s %s", containerID, path, downloadTmpPath)
-	_, err = service.SSHSvc.ExecuteCommand(&server, cmd, 300*time.Second)
+	remoteDir, err := createContainerTransferDir(&server)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to copy file: " + err.Error()})
+		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		return
+	}
+	defer removeContainerTransferDir(&server, remoteDir)
+
+	remoteFile := remoteDir + "/file"
+	cmd := "docker cp -- " + shellQuote(containerID+":"+remotePath) + " " + shellQuote(remoteFile)
+	if output, err := service.SSHSvc.ExecuteCommand(&server, cmd, 5*time.Minute); err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("copy from container: %v: %s", err, strings.TrimSpace(output))})
 		return
 	}
 
-	cmd = fmt.Sprintf("cat %s", downloadTmpPath)
-	output, err := service.SSHSvc.ExecuteCommand(&server, cmd, 300*time.Second)
+	output, err := service.SSHSvc.ExecuteCommand(&server, "cat -- "+shellQuote(remoteFile), 5*time.Minute)
 	if err != nil {
-		service.SSHSvc.ExecuteCommand(&server, "rm "+downloadTmpPath, 10*time.Second)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read file: " + err.Error()})
+		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("read remote file: %v: %s", err, strings.TrimSpace(output))})
 		return
 	}
 
-	service.SSHSvc.ExecuteCommand(&server, "rm "+downloadTmpPath, 10*time.Second)
-
-	c.Header("Content-Disposition", "attachment; filename="+filename)
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(remotePath)}))
 	c.Data(http.StatusOK, "application/octet-stream", []byte(output))
 }
 
@@ -1011,7 +1002,7 @@ func (h *TerminalHandler) CreateContainerDir(c *gin.Context) {
 		return
 	}
 
-	cmd := fmt.Sprintf("docker exec %s sh -c 'mkdir -p %s'", containerID, req.Path)
+	cmd := "docker exec -- " + shellQuote(containerID) + " mkdir -p -- " + shellQuote(req.Path)
 	_, err = service.SSHSvc.ExecuteCommand(&server, cmd, 30*time.Second)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create directory: " + err.Error()})
@@ -1043,7 +1034,7 @@ func (h *TerminalHandler) DeleteContainerFile(c *gin.Context) {
 		return
 	}
 
-	cmd := fmt.Sprintf("docker exec %s sh -c 'rm -rf %s'", containerID, path)
+	cmd := "docker exec -- " + shellQuote(containerID) + " rm -rf -- " + shellQuote(path)
 	_, err = service.SSHSvc.ExecuteCommand(&server, cmd, 30*time.Second)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete: " + err.Error()})
