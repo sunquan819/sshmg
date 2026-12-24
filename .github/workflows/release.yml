@@ -2,6 +2,8 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -37,12 +39,23 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            cmd/rdp-agent/go.sum
+
+      - name: Build embedded Windows RDP agent
+        working-directory: cmd/rdp-agent
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: 0
+        run: go build -trimpath -ldflags="-s -w" -o ../../pkg/assets/rdp-agent.exe .
 
       - name: Download busybox (Windows)
         if: matrix.os == 'windows'
         run: |
-          curl -L -o pkg/assets/busybox.exe https://frippery.org/files/busybox/busybox.exe
+          curl --fail --location --retry 3 -o pkg/assets/busybox.exe https://frippery.org/files/busybox/busybox.exe
 
       - name: Create placeholder busybox (Linux)
         if: matrix.os == 'linux'
@@ -91,18 +104,27 @@ jobs:
 
       - name: Determine tag
         id: tag
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "tag=${{ github.event.inputs.tag }}" >> $GITHUB_OUTPUT
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            tag="$REQUESTED_TAG"
+          elif [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            tag="$GITHUB_REF_NAME"
           else
-            echo "tag=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+            tag="v2.3.${GITHUB_RUN_NUMBER}"
           fi
+          git check-ref-format "refs/tags/$tag"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: Release ${{ steps.tag.outputs.tag }}
+          make_latest: legacy
+          fail_on_unmatched_files: true
           body: |
             ## 部署管理系统 ${{ steps.tag.outputs.tag }}
 
