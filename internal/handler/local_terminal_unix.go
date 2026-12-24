@@ -14,7 +14,8 @@ type realPTY struct {
 }
 
 type pty struct {
-	f *realPTY
+	f   *realPTY
+	pid int
 }
 
 func openPTY(cmd *exec.Cmd, cols, rows uint16) (*pty, error) {
@@ -25,9 +26,10 @@ func openPTY(cmd *exec.Cmd, cols, rows uint16) (*pty, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &pty{f: &realPTY{file: f}}, nil
+	return &pty{f: &realPTY{file: f}, pid: cmd.Process.Pid}, nil
 }
 
+func (p *pty) Pid() int                      { return p.pid }
 func (p *pty) Read(buf []byte) (int, error)  { return p.f.file.Read(buf) }
 func (p *pty) Write(buf []byte) (int, error) { return p.f.file.Write(buf) }
 func (p *pty) close()                        { p.f.file.Close() }
